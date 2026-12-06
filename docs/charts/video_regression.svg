@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="505" viewBox="0 0 920 505" font-family="'Segoe UI', Helvetica, Arial, sans-serif">
+  <rect width="920" height="505" fill="#0f172a"/>
+  <text x="24" y="30" font-size="17" font-weight="bold" fill="#e2e8f0">12 real recordings: detection recovery (2L vs 1L/0L fusion) and per-frame latency</text>
+  <text x="24" y="50" font-size="11.5" fill="#94a3b8">MV-CS016-10UC 1440×1080 @ 47.49 Hz · 16,985 frames · 0.46 ms weighted avg (0.49 ms active) · 0 FP on lights-off clip</text>
+
+  <!-- Column headers -->
+  <text x="24" y="80" font-size="11.5" font-weight="bold" fill="#94a3b8">Clip (frames)</text>
+  <text x="170" y="80" font-size="11.5" font-weight="bold" fill="#94a3b8">Detection rate: 2L baseline + 1L/0L fusion recovery (%)</text>
+  <text x="645" y="80" font-size="11.5" font-weight="bold" fill="#94a3b8">Avg frame latency (ms)</text>
+
+  <!-- Vertical gridlines -->
+  <g stroke="#1e293b" stroke-width="1">
+    <line x1="170" y1="88" x2="170" y2="434"/>
+    <line x1="350" y1="88" x2="350" y2="434"/>
+    <line x1="530" y1="88" x2="530" y2="434"/>
+    <line x1="645" y1="88" x2="645" y2="434"/>
+    <line x1="745" y1="88" x2="745" y2="434"/>
+    <line x1="845" y1="88" x2="845" y2="434"/>
+  </g>
+
+  <!-- Row 1: 134758 (1515f) 95.05% + 4.03% = 99.08% | 0.50ms -->
+  <text x="24" y="110" font-size="11.5" fill="#e2e8f0">134758 (1515)</text>
+  <rect x="170" y="98" width="342.2" height="16" fill="#3b82f6"/>
+  <rect x="512.2" y="98" width="14.5" height="16" fill="#14b8a6"/>
+  <text x="538" y="110" font-size="11" fill="#e2e8f0">99.08%</text>
+  <rect x="645" y="98" width="100.0" height="16" fill="#38bdf8"/>
+  <text x="753" y="110" font-size="11" fill="#e2e8f0">0.50 ms</text>
+
+  <!-- Row 2: 134844 (1813f) 99.56% + 0.44% = 100.00% | 0.30ms -->
+  <text x="24" y="138" font-size="11.5" fill="#e2e8f0">134844 (1813)</text>
+  <rect x="170" y="126" width="358.4" height="16" fill="#3b82f6"/>
+  <rect x="528.4" y="126" width="1.6" height="16" fill="#14b8a6"/>
+  <text x="538" y="138" font-size="11" fill="#e2e8f0">100.00%</text>
+  <rect x="645" y="126" width="60.0" height="16" fill="#38bdf8"/>
+  <text x="713" y="138" font-size="11" fill="#e2e8f0">0.30 ms</text>
+
+  <!-- Row 3: 134933 (2959f) 93.34% + 2.43% = 95.78% | 0.27ms -->
+  <text x="24" y="166" font-size="11.5" fill="#e2e8f0">134933 (2959)</text>
+  <rect x="170" y="154" width="336.0" height="16" fill="#3b82f6"/>
+  <rect x="506.0" y="154" width="8.8" height="16" fill="#14b8a6"/>
+  <text x="538" y="166" font-size="11" fill="#e2e8f0">95.78%</text>
+  <rect x="645" y="154" width="54.0" height="16" fill="#38bdf8"/>
+  <text x="707" y="166" font-size="11" fill="#e2e8f0">0.27 ms</text>
+
+  <!-- Row 4: 125250 (1239f) 60.86% + 35.75% = 96.61% | 0.49ms -->
+  <text x="24" y="194" font-size="11.5" fill="#e2e8f0">125250 (1239)</text>
+  <rect x="170" y="182" width="219.1" height="16" fill="#3b82f6"/>
+  <rect x="389.1" y="182" width="128.7" height="16" fill="#14b8a6"/>
+  <text x="538" y="194" font-size="11" fill="#e2e8f0">96.61%</text>
+  <rect x="645" y="182" width="98.0" height="16" fill="#38bdf8"/>
+  <text x="751" y="194" font-size="11" fill="#e2e8f0">0.49 ms</text>
+
+  <!-- Row 5: 050359 (1179f) 29.52% + 67.60% = 97.12% | 0.56ms -->
+  <text x="24" y="222" font-size="11.5" fill="#e2e8f0">050359 (1179)</text>
+  <rect x="170" y="210" width="106.3" height="16" fill="#3b82f6"/>
+  <rect x="276.3" y="210" width="243.4" height="16" fill="#14b8a6"/>
+  <text x="538" y="222" font-size="11" fill="#e2e8f0">97.12%</text>
+  <rect x="645" y="210" width="112.0" height="16" fill="#38bdf8"/>
+  <text x="765" y="222" font-size="11" fill="#e2e8f0">0.56 ms</text>
+
+  <!-- Row 6: 050426 (520f) 64.23% + 35.77% = 100.00% | 0.55ms -->
+  <text x="24" y="250" font-size="11.5" fill="#e2e8f0">050426 (520)</text>
+  <rect x="170" y="238" width="231.2" height="16" fill="#3b82f6"/>
+  <rect x="401.2" y="238" width="128.8" height="16" fill="#14b8a6"/>
+  <text x="538" y="250" font-size="11" fill="#e2e8f0">100.00%</text>
+  <rect x="645" y="238" width="110.0" height="16" fill="#38bdf8"/>
+  <text x="763" y="250" font-size="11" fill="#e2e8f0">0.55 ms</text>
+
+  <!-- Row 7: 050328 (1342f) 90.01% + 0.67% = 90.69% | 0.75ms -->
+  <text x="24" y="278" font-size="11.5" fill="#e2e8f0">050328 (1342)</text>
+  <rect x="170" y="266" width="324.1" height="16" fill="#3b82f6"/>
+  <rect x="494.1" y="266" width="2.4" height="16" fill="#14b8a6"/>
+  <text x="538" y="278" font-size="11" fill="#e2e8f0">90.69%</text>
+  <rect x="645" y="266" width="150.0" height="16" fill="#38bdf8"/>
+  <text x="803" y="278" font-size="11" fill="#e2e8f0">0.75 ms</text>
+
+  <!-- Row 8: 042156 (1392f) 58.41% + 40.80% = 99.21% | 0.44ms -->
+  <text x="24" y="306" font-size="11.5" fill="#e2e8f0">042156 (1392)</text>
+  <rect x="170" y="294" width="210.3" height="16" fill="#3b82f6"/>
+  <rect x="380.3" y="294" width="146.9" height="16" fill="#14b8a6"/>
+  <text x="538" y="306" font-size="11" fill="#e2e8f0">99.21%</text>
+  <rect x="645" y="294" width="88.0" height="16" fill="#38bdf8"/>
+  <text x="741" y="306" font-size="11" fill="#e2e8f0">0.44 ms</text>
+
+  <!-- Row 9: 042235 (991f) 99.80% + 0.20% = 100.00% | 0.37ms -->
+  <text x="24" y="334" font-size="11.5" fill="#e2e8f0">042235 (991)</text>
+  <rect x="170" y="322" width="359.3" height="16" fill="#3b82f6"/>
+  <rect x="529.3" y="322" width="0.7" height="16" fill="#14b8a6"/>
+  <text x="538" y="334" font-size="11" fill="#e2e8f0">100.00%</text>
+  <rect x="645" y="322" width="74.0" height="16" fill="#38bdf8"/>
+  <text x="727" y="334" font-size="11" fill="#e2e8f0">0.37 ms</text>
+
+  <!-- Row 10: 042304 (1466f) 49.25% + 37.79% = 87.04% | 0.94ms -->
+  <text x="24" y="362" font-size="11.5" fill="#e2e8f0">042304 (1466)</text>
+  <rect x="170" y="350" width="177.3" height="16" fill="#3b82f6"/>
+  <rect x="347.3" y="350" width="136.0" height="16" fill="#14b8a6"/>
+  <text x="538" y="362" font-size="11" fill="#e2e8f0">87.04%</text>
+  <rect x="645" y="350" width="188.0" height="16" fill="#38bdf8"/>
+  <text x="841" y="362" font-size="11" fill="#e2e8f0">0.94 ms</text>
+
+  <!-- Row 11: 042352 neg (1379f) 0.00% (0 FP) | 0.10ms -->
+  <text x="24" y="390" font-size="11.5" fill="#34d399">042352 neg (1379)</text>
+  <rect x="170" y="378" width="132" height="16" rx="3" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="236" y="390" font-size="10.5" font-weight="bold" text-anchor="middle" fill="#34d399">0.00% · 0 / 1379 FP</text>
+  <rect x="645" y="378" width="20.0" height="16" fill="#10b981"/>
+  <text x="673" y="390" font-size="11" fill="#34d399">0.10 ms</text>
+
+  <!-- Row 12: 160645 (1190f) 86.89% + 12.18% = 99.08% | 0.48ms -->
+  <text x="24" y="418" font-size="11.5" fill="#e2e8f0">160645 (1190)</text>
+  <rect x="170" y="406" width="312.8" height="16" fill="#3b82f6"/>
+  <rect x="482.8" y="406" width="43.9" height="16" fill="#14b8a6"/>
+  <text x="538" y="418" font-size="11" fill="#e2e8f0">99.08%</text>
+  <rect x="645" y="406" width="96.0" height="16" fill="#38bdf8"/>
+  <text x="749" y="418" font-size="11" fill="#e2e8f0">0.48 ms</text>
+
+  <!-- X-axis labels -->
+  <text x="170" y="450" font-size="10.5" text-anchor="middle" fill="#64748b">0%</text>
+  <text x="350" y="450" font-size="10.5" text-anchor="middle" fill="#64748b">50%</text>
+  <text x="530" y="450" font-size="10.5" text-anchor="middle" fill="#64748b">100%</text>
+  <text x="645" y="450" font-size="10.5" text-anchor="middle" fill="#64748b">0.0 ms</text>
+  <text x="745" y="450" font-size="10.5" text-anchor="middle" fill="#64748b">0.5 ms</text>
+  <text x="845" y="450" font-size="10.5" text-anchor="middle" fill="#64748b">1.0 ms</text>
+
+  <!-- Footer legend -->
+  <line x1="24" y1="466" x2="896" y2="466" stroke="#1e293b" stroke-width="1"/>
+  <rect x="24" y="477" width="12" height="10" rx="2" fill="#3b82f6"/>
+  <text x="42" y="486" font-size="11" fill="#94a3b8">2L baseline</text>
+  <rect x="132" y="477" width="12" height="10" rx="2" fill="#14b8a6"/>
+  <text x="150" y="486" font-size="11" fill="#94a3b8">+1L/0L recovery (+35.8–67.6 pp oblique/occluded)</text>
+  <rect x="488" y="477" width="12" height="10" rx="2" fill="#10b981"/>
+  <text x="506" y="486" font-size="11" fill="#94a3b8">0 FP lights-off</text>
+  <rect x="616" y="477" width="12" height="10" rx="2" fill="#38bdf8"/>
+  <text x="634" y="486" font-size="11" fill="#94a3b8">Avg frame latency (165 Hz budget: 6.06 ms)</text>
+</svg>

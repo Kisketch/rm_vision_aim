@@ -1,61 +1,49 @@
-# rm_vision_aim
+<p align="center">
+  <img src="docs/assets/logo.svg" width="160" alt="rm_vision_aim logo">
+</p>
 
-面向 **RoboMaster** 的极简高性能视觉识别与预测库：**三监测点（左灯条 + 右灯条 + 数字）联合拟合 + 原生 `TinyOnnxMlp` + 13 维整车 EKF 预测 + `1920×1080` 实时遥测函数看板**。
+<h1 align="center">rm_vision_aim</h1>
 
-![1920x1080 实时延迟与拟合函数看板效果预览](docs/assets/dashboard_opt_preview.jpg)
+<p align="center">
+  <strong>See the plate through blur, pitch and occlusion; run it headless in under 28 MB.</strong><br>
+  A C++17 vision auto-aim core: 3-landmark 4-tier detection → zero-DNN TinyOnnxMlp → IPPE 3D pose → 13-state EKF → 1920×1080 telemetry HUD.<br>
+  OpenCV 4 only (no <code>opencv_dnn</code>, no <code>protobuf</code>, no ROS, no Eigen). Built for Hikrobot MVS at 47.5–165 Hz.
+</p>
 
----
+<p align="center">
+  <img src="https://img.shields.io/badge/C%2B%2B-17-3b82f6" alt="C++17">
+  <img src="https://img.shields.io/badge/OpenCV-4%20(no%20DNN)-14b8a6" alt="OpenCV 4 without DNN">
+  <img src="https://img.shields.io/badge/TinyOnnxMlp-784%E2%86%928-8b5cf6" alt="Native TinyOnnxMlp">
+  <img src="https://img.shields.io/badge/Headless%20RSS-~27.5%20MB-10b981" alt="Headless Peak RSS 27.5 MB">
+  <a href="https://github.com/Kisketch/rm_vision_aim/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-0ea5e9" alt="Release v1.0.0"></a>
+  <img src="https://img.shields.io/badge/license-MIT-f59e0b" alt="MIT license">
+</p>
 
-## 核心特性
+<p align="center">
+  Languages: <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-1. **三监测点 4 级联合拟合（大俯仰 / 侧倾 / 遮挡鲁棒 + 0 误检）**：
-   - **Tier 1 (`2L`)**：标准双灯条配对 + PCA 亚像素角点细化 + MLP 分类。
-   - **Tier 2 (`2L+D`)**：75° 大俯仰双灯条被压缩时，利用数字外接框反推高度并 Cross-Fit 重建四角点。
-   - **Tier 3 (`1L` / `1L+D`)**：遮挡或出画仅剩单灯条时，结合先验偏航、透视剪切及 3 项平面不变量反推完整装甲板；大俯仰 `1L+D` 保留 2D IPPE 深度避免距离虚高。
-   - **Tier 4 (`0L+D`)**：跟踪态短时（`digit_only_max_streak = 15`）无灯条纯数字定位（带暗背景环对比度与高置信门限，实测灭灯 / 纯背景严格 `0` 误检）。
-2. **零 `opencv_dnn`、零 `protobuf` 与鸽笼极速扫描**：
-   - 手写轻量 `TinyOnnxMlp` 直接解析并执行 `model/mlp.onnx`（`784 → 120 → 84 → 8`），首层转置稀疏累加 + 栈上预处理。
-   - **偶行鸽笼预扫描 + 紧致 `active_roi` 位与腐蚀 + 成员级缓存复用**：`1440×1080` 空背景全帧扫描均耗 **`0.03~0.09 ms`**（较传统流水线提速 **`25×`**），正常跟踪均耗 **`0.27~0.94 ms`**。
-   - 提供纯核心实车版 `plate_headless`（仅链接 `opencv_core/imgproc/calib3d` + 海康 MVS SDK），实测峰值常驻内存仅 **`~27.5 MB`（`28,136 KB`）**，切至 `165 Hz` 仍保持常数级内存占用。
-3. **13 维整车 EKF + `1920×1080` 函数看板（`--dashboard`）**：
-   - 含 Z-对称垂直法向机动自适应 Singer 阻尼与单板冻结机制。
-   - `--dashboard` 实时同屏绘制时间延迟函数 $L(t)$、3D PnP-vs-EKF 拟合曲线与 $R^2$、`150 ms` 延迟补偿实际/预测轨迹曲线、拟合残差与置信度。
-
----
-
-## 目录结构
-
-```text
-rm_vision_aim/
-├── CMakeLists.txt
-├── LICENSE
-├── README.md
-├── docs/
-│   ├── REPRODUCE.md                      # 完整复现、硬件参数、标定与高帧率调参指南
-│   ├── TESTING.md                        # 全套测试、基准压测与 12 段视频验收标准
-│   └── assets/dashboard_opt_preview.jpg  # 1920x1080 实时函数看板效果截图
-├── scripts/
-│   ├── download_dataset.sh               # 一键从 GitHub Release v1.0.0 拉取大视频与标定数据
-│   └── run_video_regression.sh           # 一键顺序回归全部实测录像
-├── config/
-│   └── blue_plate4.yaml                  # 6 mm 镜头标定参数与蓝 4 号小装甲板配置
-├── include/autoaim/                      # 核心头文件 (detector, pose, tracker, mvs_camera, dashboard)
-├── src/                                  # 核心源码 + plate_headless (headless_main.cpp) + plate_test (main.cpp)
-├── model/                                # mlp.onnx (420 KB) + label.txt
-├── data/
-│   ├── images/                           # 静态测试样图 (plate4_blue_on.jpg, plate4_off.jpg)
-│   ├── calibration/                      # 23 张棋盘格相机标定原图 (Release 提供)
-│   └── videos/                           # 12 段实测录像 (Release 提供)
-└── outputs/                              # 1920x1080 最终函数看板演示视频 (Release 提供)
-```
-
-> 为保持 Git 仓库轻量（`~1 MB`，秒级 `clone`），体积较大的 **12 段原始录像（`540 MB`）**、**23 张棋盘格标定图（`48 MB`）** 与 **高清函数看板成品视频（`250 MB`）** 托管于本仓库 [GitHub Release v1.0.0](https://github.com/Kisketch/rm_vision_aim/releases/tag/v1.0.0)，通过 `./scripts/download_dataset.sh` 一键拉取校验。
+<p align="center">
+  <img src="docs/assets/dashboard_opt_preview.jpg" width="780" alt="1920x1080 real-time telemetry HUD on real video"><br>
+  <sub>Real footage (<code>demo_20261206_160645_dashboard.avi</code>, frame 350, <code>1440×1080</code> source in a <code>1920×1080</code> HUD). Shows live <code>1L</code> landmark fusion, latency function <code>L(t)</code> (<code>0.70 ms</code> / <code>1377 FPS</code>), 3D PnP-vs-EKF depth fit (<code>R² = 0.930</code>), and <code>150 ms</code> ahead trajectory verification. Regenerate with <code>--video ... --record ... --dashboard</code>.</sub>
+</p>
 
 ---
 
-## 快速开始
+## At a glance
 
-### 1. 克隆代码与编译
+- **What it does.** Detects enemy armor plates in every frame via three landmarks (left bar, right bar, digit), solves each plate's 3-D pose against measured 6 mm intrinsics, tracks the whole robot with a 13-state adaptive EKF, and renders an optional `1920×1080` real-time diagnostic dashboard.
+- **Why it holds under steep pitch, motion blur, and partial occlusion.** Classical two-bar detectors drop whenever one bar is occluded or squashed at 75° pitch. This detector degrades gracefully across four tiers (`2L → 2L+D → 1L/1L+D → 0L+D`), recovering **+35.8 to +67.6 pp** on hard oblique recordings while keeping **0 false positives** on all 1,379 frames of the lights-off negative clip.
+- **Why it fits in ~28 MB at sub-millisecond latency.** Replacing `opencv_dnn` + `libprotobuf` with a native 220-line ONNX `Gemm+Relu` engine (`TinyOnnxMlp`), paired with even-row pigeonhole scanning and persistent member scratch buffers, cuts empty-frame full scan by **25×** (`2.28 → 0.09 ms`, `0.035 ms` headless self-test) and lowers `plate_headless` Peak RSS by **72.4%** (`101.9 → 27.5 MB`).
+- **Why every number is reproducible.** Offline unit/synthetic benchmarks run straight from the cloned repository; all 12 real camera recordings (`540 MB`), 23 calibration images (`48 MB`), and the rendered `1920×1080` telemetry demo video (`250 MB`) ship in [Release `v1.0.0`](https://github.com/Kisketch/rm_vision_aim/releases/tag/v1.0.0) with SHA-256 verification.
+
+![Optimization impact: latency and peak RSS memory](docs/charts/latency_memory.svg)
+
+The system is organized around three constraints that matter on a real turret host: **geometry** — treating left bar, right bar, and sticker `"4"` as coupled planar landmarks rather than requiring both bars to be pristine; **footprint** — shedding heavy DNN/GUI runtime links and heap allocations so 165 Hz leaves over `5 ms` of per-frame margin in `< 30 MB` RSS; and **evidence** — freezing calibration, synthetic corner cases, and all 12 recordings into repeatable scripts. Full tables sit beside their charts in [Measured data](#measured-data).
+
+## Quick start
+
+Ubuntu 22.04+ (or Linux), CMake ≥ 3.16, a C++17 compiler, OpenCV 4, and Hikrobot MVS SDK (`/opt/MVS`). Clone, build Release binaries, run offline verification immediately, then fetch the `v1.0.0` media bundle:
 
 ```bash
 git clone https://github.com/Kisketch/rm_vision_aim.git
@@ -63,52 +51,217 @@ cd rm_vision_aim
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMVS_ROOT=/opt/MVS
 cmake --build build -j"$(nproc)"
-```
 
-### 2. 立即验证（无需下载大视频）
-
-```bash
-# 实车无界面版：1440x1080 空扫描 + 检出 + 内存占用自检 (~28 MB RSS)
 ./build/plate_headless --config config/blue_plate4.yaml --self-test
-
-# 静态亮灯 / 灭灯样图验证
 ./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_blue_on.jpg --no-gui
 ./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_off.jpg --no-gui
-
-# 13 项合成极端视角/俯仰/遮挡/白墙干扰与 150ms EKF 基准测试
 ./build/plate_test --config config/blue_plate4.yaml --benchmark
-```
 
-### 3. 下载录像、标定集与看板演示视频
-
-```bash
-# 下载全部 (演示视频 250MB + 12段原始录像 540MB + 23张标定图 48MB + SHA256校验)
 ./scripts/download_dataset.sh
-
-# 或按需仅下载高清函数看板视频 / 原始录像：
-./scripts/download_dataset.sh --demo
-./scripts/download_dataset.sh --videos
+./scripts/run_video_regression.sh
 ```
 
-### 4. 跑完整 12 段录像回归或上车运行
+To inspect the `1920×1080` HUD video locally without downloading all raw clips: `./scripts/download_dataset.sh --demo`. To re-render it from the raw recording:
 
 ```bash
-# 批量回放 data/videos/ 下全部 12 段录像
-./scripts/run_video_regression.sh
+./build/plate_test --config config/blue_plate4.yaml \
+  --video data/videos/rec_20261206_160645.avi \
+  --record outputs/repro_dashboard.avi \
+  --dashboard --no-gui
+```
 
-# 上车无界面部署（推荐，仅 ~27.5 MB 内存）
+**Release `v1.0.0` assets** (SHA-256 verified by `scripts/download_dataset.sh`):
+
+| Asset | Size | Contents | Role |
+|---|---:|---|---|
+| `demo_20261206_160645_dashboard.avi` | 250 MB | `1920×1080` MJPG, 1,190 frames (`47.49 fps`) | Final optimized HUD showcase (`L(t)`, `R²`, 150 ms trace) |
+| `rm_vision_aim_raw_videos.tar` | 540 MB | 12 `rec_*.avi` clips (`16,985` frames total) | Full real-camera regression benchmark (`MV-CS016-10UC`) |
+| `rm_vision_aim_calibration_snaps.tar` | 48 MB | 23 `snap_*.png` chessboard captures | 6 mm lens intrinsic calibration dataset (`RMS = 0.175 px`) |
+| `SHA256SUMS.txt` | 298 B | SHA-256 digests | Automated integrity check |
+
+## Contents
+
+- [At a glance](#at-a-glance) · [Quick start](#quick-start)
+- [Design rationale](#design-rationale) — what each stage does, what failed in field clips, and the fixes
+- [Measured data](#measured-data) — calibration, memory/latency tables, 12 real videos, and 13-case synthetic benchmark
+- [Repository layout](#repository-layout)
+- [Build, run and 165 Hz deployment](#build-run-and-165-hz-deployment)
+- [Limitations and open problems](#limitations-and-open-problems)
+- [Documentation](#documentation) · [License](#license)
+
+## Design rationale
+
+![Pipeline: one 1440×1080 frame, from MVS sensor to 150 ms 3D prediction](docs/diagrams/pipeline.svg)
+
+Each subsystem keeps the hot path lean while guarding against silent field failure modes.
+
+### Three-landmark 4-tier cascade (`2L → 2L+D → 1L/1L+D → 0L+D`)
+
+A normal frame pairs two blue light bars and classifies the warped `28×28` digit (`2L`). On fast maneuvers, partial occlusion, or extreme pitch, one or both light bars disappear while the reflective `"4"` sticker remains sharp. Rather than dropping the target, `ArmorDetector` cascades cleanly through four tiers:
+
+1. **Tier 1 (`2L`)**: Geometric two-bar pairing + PCA axis sub-pixel corner refinement (`refine_corners: 1`) + saturated-core fragment stitching (`merge_split_lights: 1`).
+2. **Tier 2 (`2L+D`)**: Under steep `~75°` pitch, light bars squash toward dots and two-bar height collapses. Fusing the digit box vertical span restores armor height and cross-fits the four corners (`1.0000` confidence in synthetic `75°` benchmark).
+3. **Tier 3 (`1L` / `1L+D`)**: When one bar is occluded or clipped at the frame edge, `inferArmorFromSingleBar` reconstructs the missing side using three tracked invariants — **prior yaw** (`last_yaw`), **perspective shear** (`single_light_shear_enable`), and **landmark-anchored roll**.
+4. **Tier 4 (`0L+D`)**: Short-horizon tracking-only continuation (`digit_only_max_streak = 15`, strict `0.90` confidence and dark-border ring contrast check) when both bars blink out briefly.
+
+**Fixes decided by real failure frames:**
+
+- **Steep-pitch `1L+D` depth inflation.** Extending `1L` with digit fusion originally fed inflated synthetic bar corners directly into PnP, pushing reported distance upward on steep downward angles. Clamping depth back to the 2D `IPPE` estimate (`clipped_bar_depth_guard: 1`) stopped depth runaway while preserving `0.9899` confidence at `75°` pitch.
+- **False background fusion on `042304`.** Frames `810` and `1001` originally triggered false `1L+D` locks (`042304` hovered at `80.35%`). Enforcing three planar projective invariants — `(1)` positive digit contrast relative to its dark border ring, `(2)` consistent digit-to-bar height ratio (`0.55`), and `(3)` aspect consistency (`digit_armor_width_ratio = 1.753`) — raised `rec_20261206_042304.avi` detection from **80.35% → 87.04%** (tracking **83.22% → 87.38%**, 150 ms pred error `5.45 → 5.39 cm`) with `0 FP` on empty background clips.
+- **Duplicate fallback in tracking ROI.** Guarding `1L` reconstruction against overlapping `2L` candidates eliminated redundant MLP evaluations per ROI frame.
+
+### Zero-DNN `TinyOnnxMlp` and Pigeonhole fast scan
+
+Profiles showed `cv::dnn::readNetFromONNX` + `libprotobuf` inflated binary link footprint and Peak RSS (`~101.9 MB`), while dense full-frame `BGR` thresholding + morphology spent `~2.28 ms` on completely empty frames.
+
+- **Pure C++17 ONNX MLP (`TinyOnnxMlp`).** `model/mlp.onnx` (`420 KB`) is a pure `784 → 120 → 84 → 8` `Gemm + Relu` network. `TinyOnnxMlp` parses its protobuf weights directly, stores `W1` transposed, and accumulates `W1ᵀ·x` only across nonzero `{0, 255}` mask pixels into stack arrays. Result: bit-exact `0.999979` confidence on `plate4_blue_on.jpg` and **bit-identical** frame-by-frame detections across all 12 videos, with zero `opencv_dnn` or `libprotobuf` dependency.
+- **Even-row Pigeonhole pre-scan & persistent scratch buffers.** Before allocating a full `1440×1080` mask, `ArmorDetector` scans even rows in memory-contiguous stride (skipping `50%` of empty background pixels via `min_light_length` pigeonhole bounds), extracts a tight `active_roi`, runs a manual bitwise `1×3` horizontal erosion directly on `uint8_t*` rows, and reuses persistent member vectors (`mask_vec_`, `morph_vec1_`, `morph_vec2_`) plus opt-in `DetectorDebug::want_mask`.
+- **Headless runtime split (`plate_headless`).** Links only `opencv_core`, `opencv_imgproc`, `opencv_calib3d`, and `libMvCameraControl` with `-O3 -march=native -Wl,--as-needed`. Linux `VmHWM` Peak RSS drops from `101.9 MB` to **27.5 MB** (`28,136–28,484 KB`).
+
+### 3D pose and 13-state whole-robot EKF
+
+`PoseEstimator` solves planar `SOLVEPNP_IPPE` using measured 6 mm intrinsics (`fx ≈ 1748.6 px`, `RMS = 0.175 px`), screens physical invariants (positive depth, finite matrix, plausible pitch), and refines yaw via coarse-to-fine reprojection search weighted by prior continuity (`yaw_prior_weight: 0.15`).
+
+`WholeRobotTracker` maintains a 13-dimensional state vector `[xc, vxc, yc, vyc, zc, vzc, yaw, v_yaw, r1, r2, dz, ...]` with:
+- **Anisotropic measurement covariance**: tight transverse sigma (`pixel_noise = 1.0 px`) vs coarser radial depth noise along the ray.
+- **Z-symmetric perpendicular-acceleration Singer damping**: adapts to sharp lateral reverses (`manoeuvre_damp_gain: 0.8`, `nis_manoeuvre_thres: 7.5`) without blowing up straight-line velocity leads (`-57.0%` 150 ms 3D error vs raw observations on constant-velocity tests).
+- **Dual mode support**: single-plate bench stabilization (`armors_num: 1`, `obs_freeze_scale: 0.05` in `config/blue_plate4.yaml`) or 4-plate whole-robot spinning mode (`armors_num: 4`, `obs_freeze_scale: 1.0`, `-21.7%` 150 ms 3D error in synthetic spin tests).
+
+### Real-time `1920×1080` telemetry dashboard (`--dashboard`)
+
+For quantitative tuning on bench clips without external plotting scripts, `include/autoaim/dashboard.hpp` and `src/dashboard.cpp` compose a live `1920×1080` dual-pane frame:
+- **Left `1280×960` view**: live detection polygon, `[1L]`/`[0L]` tier tag, 20-frame EKF trail, `150 ms` ahead red reticle, and timeline scrubber.
+- **Right `640×1024` telemetry HUD**: 4 KPI cards, live processing latency curve $L(t)$ with `6.06 ms (165 Hz)` ceiling reference, PnP-vs-EKF 3D depth curve with sliding $R^2$, delayed-verification `150 ms` actual vs predicted trajectory, and fit residual / MLP confidence history.
+
+## Measured data
+
+### Calibration and physical geometry (`config/blue_plate4.yaml`)
+
+Measured from 18 sharp chessboard frames selected out of 23 captures in `data/calibration/` (`cv::calibrateCamera` with `CALIB_FIX_K3`):
+
+| Parameter | Measured Value | Notes |
+|---|---|---|
+| Camera sensor | Hikrobot `MV-CS016-10UC` | `1440×1080` BGR, `exposure_us: 2500`, `gain_db: 14.0`, `47.5 Hz` recorded (`165 Hz` capable) |
+| Lens & intrinsics | `6 mm` (`fx = 1748.6161`, `fy = 1748.5958`, `cx = 705.5535`, `cy = 553.4645`) | `18/23` chessboard views, `RMS = 0.175 px` |
+| Distortion (`k1, k2, p1, p2, k3`) | `[-0.081666, 0.112369, 0.000572, -0.001226, 0.0]` | Fitted directly with `CALIB_FIX_K3` |
+| Small armor plate (Blue `#4`) | `13.5 × 5.5 cm` light-bar center (`14.0 cm` outer span) | `small_light_width: 0.135`, `small_light_height: 0.055` |
+| Sticker `"4"` outer dimensions | `7.7 cm (W) × 10.0 cm (H)` | Encoded via `digit_bar_height_ratio: 0.55`, `digit_armor_width_ratio: 1.753` |
+
+### Optimization impact: latency, memory and 165 Hz scaling
+
+Single-thread Release (`-O3 -march=native` on Ubuntu 22.04.5 LTS, Intel Core Ultra 9 275HX, measured with `/usr/bin/time -v` and built-in millisecond timers):
+
+| Workload | Before (`opencv_dnn`) | `plate_test` (After) | `plate_headless` (After) | Delta |
+|---|---:|---:|---:|---|
+| Empty full scan (`042352.avi`, 1,379f) | `2.28 ms` avg (`3.00s` total) | `0.09–0.10 ms` avg (`0.29s` total) | `0.032–0.038 ms` (`--self-test`) | **25× faster** (`0 FP`) |
+| Active video (`160645.avi`, 1,190f) | `0.91 ms` avg (`0.89s` total) | `0.48 ms` avg (`0.42s` total, max `4.82 ms`) | — | **1.9× faster** |
+| Mid-range Full / ROI (`--benchmark`) | `1.55 ms` Full | `0.21–0.27 ms` Full / `0.15–0.18 ms` ROI | `0.178 ms` full pipeline (`200/200`) | **5.7×–7.4× faster** |
+| Peak RSS (`VmHWM`) | `97.6–101.9 MB` | `86.5–90.5 MB` | **`27.5–27.8 MB`** (`28,136–28,484 KB`) | **−72.4% RAM** |
+| Memory growth at `165 Hz` (`6.06 ms` budget) | — | — | **Constant (`+~3 KB` for `match_hist_`)** | `6.4×–60×` compute headroom |
+
+### 12 real recordings (`1440×1080 @ 47.49 Hz`, `150 ms` prediction)
+
+![12 real recordings: detection recovery and per-frame latency](docs/charts/video_regression.svg)
+
+Weighted average across all **16,985 frames** is **0.46 ms/frame** (**0.49 ms/frame** across the 11 active target recordings, **15,606 frames**). Detections remain bit-identical before and after memory/DNN optimizations:
+
+| Recording | Frames | Detected (`2L / 1L / 0L`) | Tracking | Range (m) | 150 ms Pred Error | Avg / Max Latency |
+|---|---:|---:|---:|---:|---:|---:|
+| `rec_20261206_134758.avi` | 1515 | `99.08% (1440/61/0)` | `99.60%` | `0.47 ~ 1.16` | `11.26 cm / 215.44 px` | `0.50 ms / 10.38 ms` |
+| `rec_20261206_134844.avi` | 1813 | `100.00% (1805/8/0)` | `99.89%` | `0.86 ~ 1.56` | `14.64 cm / 180.58 px` | `0.30 ms / 6.09 ms` |
+| `rec_20261206_134933.avi` | 2959 | `95.78% (2762/72/0)` | `96.08%` | `1.05 ~ 2.49` | `29.52 cm / 191.42 px` | `0.27 ms / 3.85 ms` |
+| `rec_20261206_125250.avi` | 1239 | `96.61% (754/443/0)` | `95.40%` | `0.63 ~ 0.91` | `1.71 cm / 21.54 px` | `0.49 ms / 5.49 ms` |
+| `rec_20261206_050359.avi` | 1179 | `97.12% (348/797/0)` | `97.12%` | `0.56 ~ 0.73` | `1.96 cm / 44.01 px` | `0.56 ms / 7.43 ms` |
+| `rec_20261206_050426.avi` | 520 | `100.00% (334/184/2)` | `99.62%` | `0.75 ~ 1.09` | `2.77 cm / 16.78 px` | `0.55 ms / 6.36 ms` |
+| `rec_20261206_050328.avi` | 1342 | `90.69% (1208/9/0)` | `88.38%` | `0.36 ~ 0.86` | `0.86 cm / 12.11 px` | `0.75 ms / 5.94 ms` |
+| `rec_20261206_042156.avi` | 1392 | `99.21% (813/567/1)` | `99.57%` | `0.81 ~ 1.04` | `7.18 cm / 34.23 px` | `0.44 ms / 7.24 ms` |
+| `rec_20261206_042235.avi` | 991 | `100.00% (989/2/0)` | `99.80%` | `0.43 ~ 1.43` | `1.40 cm / 29.89 px` | `0.37 ms / 3.71 ms` |
+| `rec_20261206_042304.avi` | 1466 | `87.04% (722/554/0)` | `87.38%` | `0.64 ~ 1.09` | `5.39 cm / 41.90 px` | `0.94 ms / 4.45 ms` |
+| **`rec_20261206_042352.avi` (lights-off neg)** | **1379** | **`0.00% (0/0/0)`** | **`0.00%`** | `N/A` | **`0 FP`** | **`0.10 ms / 2.61 ms`** |
+| `rec_20261206_160645.avi` | 1190 | `99.08% (1034/145/0)` | `99.50%` | `0.49 ~ 0.92` | `8.90 cm / 135.56 px` | `0.48 ms / 4.82 ms` |
+
+### Offline images & 13-case synthetic benchmark (`--benchmark`)
+
+| Check | Outcome | Key Reading |
+|---|---|---|
+| `data/images/plate4_blue_on.jpg` | Pass (`#4 small`) | `lights=2 armors=1`, `conf=0.999979`, `dist=0.297 m` |
+| `data/images/plate4_off.jpg` | Pass (`0 FP`) | `lights=0 armors=0` (strictly zero false positives) |
+| Synthetic 13-case `--benchmark` (detector) | `13 / 13` Pass | `75° 2L+D` (`1.0000`), `75° 1L+D` (`0.9899`), `0L+D` (`0.9977`), `1-bar + white wall neg` (`0 FP`) |
+| Synthetic `--benchmark` (150 ms EKF) | Pass | Const vel `-57.0%`, stationary `-17.1%`, 4-plate spin `-21.7%` 3D error reduction |
+
+## Repository layout
+
+```text
+rm_vision_aim/
+├── CMakeLists.txt                       # Release flags (-O3 -march=native -Wl,--as-needed), MVS link
+├── LICENSE                              # MIT License
+├── README.md · README.zh-CN.md          # Bilingual project guide & measured benchmarks
+│
+├── include/autoaim/                     # Public headers (config, detector, pose, tracker, mvs_camera, dashboard)
+├── src/                                 # Core implementations + main.cpp (plate_test) + headless_main.cpp (plate_headless)
+├── config/
+│   └── blue_plate4.yaml                 # Measured 6 mm intrinsics, Blue #4 geometry, single-plate EKF tuning
+├── model/
+│   ├── mlp.onnx                         # 420 KB digit classifier (784→120→84→8), parsed directly by TinyOnnxMlp
+│   └── label.txt                        # 8 class labels
+│
+├── scripts/
+│   ├── download_dataset.sh              # Fetches demo video, 12 raw clips & 23 calibration PNGs from Release v1.0.0
+│   └── run_video_regression.sh          # Batch regression runner across all rec_*.avi clips
+├── docs/
+│   ├── REPRODUCE.md                     # End-to-end reproduction, calibration & 165 Hz migration guide
+│   ├── TESTING.md                       # Acceptance gates, memory audit & full baseline table
+│   ├── assets/                          # logo.svg, dashboard_opt_preview.jpg
+│   ├── diagrams/                        # pipeline.svg
+│   └── charts/                          # latency_memory.svg, video_regression.svg
+│
+├── data/
+│   ├── images/                          # Tracked offline baseline images (plate4_blue_on.jpg, plate4_off.jpg)
+│   ├── calibration/                     # 23 chessboard snaps (populated by download_dataset.sh)
+│   └── videos/                          # 12 real MVS recordings (populated by download_dataset.sh)
+└── outputs/                             # Rendered 1920x1080 telemetry HUD demo video
+```
+
+## Build, run and 165 Hz deployment
+
+Requirements: Ubuntu 22.04+, CMake ≥ 3.16, C++17, OpenCV 4 (`core`, `imgproc`, `calib3d` for `plate_headless`; add `imgcodecs`, `videoio`, `highgui` for `plate_test`), and Hikrobot MVS SDK.
+
+```bash
+# Release build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMVS_ROOT=/opt/MVS
+cmake --build build -j"$(nproc)"
+
+# Verify plate_headless pulls zero DNN/GUI shared libraries and stays ~27.8 MB RSS
+ldd ./build/plate_headless
+/usr/bin/time -v ./build/plate_headless --config config/blue_plate4.yaml --self-test
+
+# On-robot headless deployment
 ./build/plate_headless --config config/blue_plate4.yaml
 
-# 实机带窗口调试（支持录像/截图/看板）
+# Live GUI bench mode (keys: v=record, s=snap, m=mask, o=ROI, [/]=thresh ±5, r=reset, q=quit)
 ./build/plate_test --config config/blue_plate4.yaml
 ```
 
----
+**Switching camera rate from `47.5 Hz` to `165 Hz` (`6.06 ms` frame period):**
 
-## 核心实测性能摘要
+Memory stays constant at **~28–35 MB** (`match_hist_` adds ~3 KB). Update four fields before running at 165 Hz:
+1. `camera.frame_rate: 165.0` in [config/blue_plate4.yaml](config/blue_plate4.yaml) (current `exposure_us: 2500.` already fits inside `<= 5000 us`).
+2. Scale frame-count tracker hysteresis so 2 frames no longer equal `12 ms`: enable time-based gating (`tracking_thres_time: 0.04` or raise `tracking_thres: 2 → 6`) and raise `lost_grace_frames: 4 → 14` (~85 ms coasting).
+3. Raise `detector.digit_only_max_streak: 15 → 45` (~0.27 s `0L+D` coast cap).
+4. Optional USB/driver safety margin: bump `MV_CC_SetImageNodeNum` from `2` to `3` in `src/mvs_camera.cpp` (+1.5–4.7 MB).
 
-- **内存占用（1440×1080 Release）**：`plate_headless` 峰值 `27.5 MB`（`28,136 KB`），较带图形/DNN 原版（`99.5 MB`）减少 `72.4%`；升至 `165 Hz` 仅增约 `~3 KB` 历史队列。
-- **单帧速度**：`rec_20261206_042352.avi`（1379 帧无目标）全帧扫描均耗 **`0.09~0.10 ms`**（`0` 误检）；`rec_20261206_160645.avi`（1190 帧近中距离高速机动）全流程均耗 **`0.48 ms`**、峰值 `4.82 ms`，检出率 `99.08%`、追踪率 `99.50%`。
-- **详细教程与完整数据**：
-  - 完整复现、硬件尺寸、标定与 `165 Hz` 调参指南 -> [docs/REPRODUCE.md](docs/REPRODUCE.md)
-  - 完整测试指南、基准与 12 段录像基线表 -> [docs/TESTING.md](docs/TESTING.md)
+## Limitations and open problems
+
+- **Recorded field data is 47.49 Hz.** All 12 videos were captured on the Hikrobot `MV-CS016-10UC` at `47.49 Hz`. Latency (`0.46 ms` weighted avg) and constant-memory scaling give wide `165 Hz` headroom (`6.06 ms` budget), but live `165 Hz` footage from the robot turret is still pending.
+- **Vision & state-estimation core only.** This repository focuses on detection, `TinyOnnxMlp` classification, IPPE pose estimation, 13-state EKF prediction, and live HUD telemetry. Gimbal serial protocols, MCU timestamp SLERP, and aerodynamic bullet-drop solvers are outside its current scope.
+- **Single class & plate configuration validated on video.** All offline recordings test Blue `#4` small armor plates (with `armors_num: 1` tuned in `config/blue_plate4.yaml`); switching to full-robot 4-plate spinning (`armors_num: 4`, `obs_freeze_scale: 1.0`), large Hero plates, or Red enemies (`enemy_color: "red"`) requires toggling the config keys noted in `config/blue_plate4.yaml`.
+
+## Documentation
+
+- [`docs/REPRODUCE.md`](docs/REPRODUCE.md) — step-by-step environment setup, measured calibration parameters, dataset recovery, HUD regeneration, and `165 Hz` migration details.
+- [`docs/TESTING.md`](docs/TESTING.md) — static image gates, 13-case synthetic `--benchmark` expectations, `ldd` / `VmHWM` memory audit commands, and complete 12-video reference table.
+- [`scripts/download_dataset.sh`](scripts/download_dataset.sh) & [`scripts/run_video_regression.sh`](scripts/run_video_regression.sh) — automated Release `v1.0.0` asset fetcher (with SHA-256 checks) and sequential 12-clip regression harness.
+
+## License
+
+Released under the [MIT License](LICENSE). Copyright © 2026 Kisketch.
