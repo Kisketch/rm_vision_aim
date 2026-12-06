@@ -1,0 +1,102 @@
+# 测试与验收指南（TESTING）
+
+本文档提供离线与实机全链路测试流程及各模块通过标准。建议每次修改算法或配置后按顺序完成 1~4 步回归。
+
+---
+
+## 1. 静态基准样图测试（零误检与精度核对）
+
+```bash
+# 1) 亮灯近距离基准图
+./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_blue_on.jpg --no-gui
+
+# 2) 灭灯负样本图（必须 0 误检）
+./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_off.jpg --no-gui
+```
+
+通过标准：
+- `plate4_blue_on.jpg`：`lights=2 armors=1`，`#4 type=small conf=0.999979`，`dist ≈ 0.297m`。
+- `plate4_off.jpg`：`lights=0 armors=0`（严格零误检）。
+
+---
+
+## 2. 13 项极端视角 / 遮挡 / EKF 合成回归基准
+
+```bash
+./build/plate_test --config config/blue_plate4.yaml --benchmark
+```
+
+包含三个部分的自动化回归：
+1. **CPU 单帧扫描与 ROI 加速基准**（`1440×1080`）：Close Full `~0.9 ms`、Mid Full `~0.2 ms`、Mid ROI `~0.15 ms`。
+2. **150 ms EKF 预测 5 种机动工况**：验证静止抖动、匀速运动（3D 误差下降 ~57%）、急停折返、正弦摆动及四板陀螺。
+3. **13 项合成极端识别用例**：
+   - `45°` / `60°` 大偏航、低照度 `0.15×`、`45°` 大滚转、`1-bar + 75 deg yaw shear`、`1-bar + 40% occluded`、`1-bar + frame-edge` 全部稳定检出 `#4`；
+   - `75 deg steep pitch (2L+D)`、`75 deg pitch 1-bar (1L+D)`、`0-bar digit-only (0L+D)` 均检出 `#4`（置信度 `>= 0.98`）；
+   - **`1-bar + white wall (neg)` 必须 `armors=0`（严格零误检）**。
+
+---
+
+## 3. 无界面实车内存与动态库检查
+
+```bash
+# 1) 检查无臃肿依赖（plate_headless 不得出现 opencv_dnn/protobuf/gdal/gtk/avcodec）
+ldd ./build/plate_headless
+
+# 2) 运行内存与空扫描/检出自检
+/usr/bin/time -v ./build/plate_headless --config config/blue_plate4.yaml --self-test
+```
+
+通过标准：
+- `Empty full-scan avg < 0.10 ms`（`fp=0`）；
+- `Active detect+PnP+EKF avg < 0.30 ms`（`detected=200/200`）；
+- `Maximum resident set size`（`VmHWM`）`< 35 MB`（实测 `~27.8 MB`）。
+
+---
+
+## 4. 全量 12 段实测录像回归
+
+需先下载原始录像：`./scripts/download_dataset.sh --videos`，然后运行：
+
+```bash
+./scripts/run_video_regression.sh
+```
+
+### 已验证基线参考表（`1440×1080 @ 47.49 Hz`，`150 ms` 超前预测）
+
+| 录像文件 | 帧数 | 检出率 (`2L / 1L / 0L`) | 追踪率 | 测距范围 (m) | 150ms 预测误差 | 算法均耗 / 峰值 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `rec_20261206_134758.avi` | 1515 | `99.08% (1440/61/0)` | `99.60%` | `0.47 ~ 1.16` | `11.26cm / 215.44px` | `0.50ms / 10.38ms` |
+| `rec_20261206_134844.avi` | 1813 | `100.00% (1805/8/0)` | `99.89%` | `0.86 ~ 1.56` | `14.64cm / 180.58px` | `0.30ms / 6.09ms` |
+| `rec_20261206_134933.avi` | 2959 | `95.78% (2762/72/0)` | `96.08%` | `1.05 ~ 2.49` | `29.52cm / 191.42px` | `0.27ms / 3.85ms` |
+| `rec_20261206_125250.avi` | 1239 | `96.61% (754/443/0)` | `95.40%` | `0.63 ~ 0.91` | `1.71cm / 21.54px` | `0.49ms / 5.49ms` |
+| `rec_20261206_050359.avi` | 1179 | `97.12% (348/797/0)` | `97.12%` | `0.56 ~ 0.73` | `1.96cm / 44.01px` | `0.56ms / 7.43ms` |
+| `rec_20261206_050426.avi` | 520 | `100.00% (334/184/2)` | `99.62%` | `0.75 ~ 1.09` | `2.77cm / 16.78px` | `0.55ms / 6.36ms` |
+| `rec_20261206_050328.avi` | 1342 | `90.69% (1208/9/0)` | `88.38%` | `0.36 ~ 0.86` | `0.86cm / 12.11px` | `0.75ms / 5.94ms` |
+| `rec_20261206_042156.avi` | 1392 | `99.21% (813/567/1)` | `99.57%` | `0.81 ~ 1.04` | `7.18cm / 34.23px` | `0.44ms / 7.24ms` |
+| `rec_20261206_042235.avi` | 991 | `100.00% (989/2/0)` | `99.80%` | `0.43 ~ 1.43` | `1.40cm / 29.89px` | `0.37ms / 3.71ms` |
+| `rec_20261206_042304.avi` | 1466 | `87.04% (722/554/0)` | `87.38%` | `0.64 ~ 1.09` | `5.39cm / 41.90px` | `0.94ms / 4.45ms` |
+| **`rec_20261206_042352.avi` (灭灯负样本)** | **1379** | **`0.00% (0/0/0)`** | **`0.00%`** | `N/A` | **`0 FP`** | **`0.10ms / 2.61ms`** |
+| `rec_20261206_160645.avi` | 1190 | `99.08% (1034/145/0)` | `99.50%` | `0.49 ~ 0.92` | `8.90cm / 135.56px` | `0.48ms / 4.82ms` |
+
+---
+
+## 5. 实机相机联调测试
+
+连接海康工业相机后执行：
+
+```bash
+# 带界面调试（显示目标框、28x28 二值数字、EKF 预测箭头）
+./build/plate_test --config config/blue_plate4.yaml
+
+# 无界面实车运行时（纯命令行输出）
+./build/plate_headless --config config/blue_plate4.yaml
+```
+
+GUI 快捷键：
+- `v`：开始/停止录制原始视频（保存至 `data/videos/rec_*.avi`）
+- `s`：抓拍当前帧（保存至 `data/calibration/snap_*.png`）
+- `m`：开关二值掩码调试窗口
+- `o`：开关动态 ROI 预测搜索
+- `[` / `]`：步进调整蓝/红通道差阈值 `±5`
+- `r`：重置 EKF 状态与膨胀系数
+- `q` / `ESC`：安全退出

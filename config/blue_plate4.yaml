@@ -1,0 +1,117 @@
+%YAML:1.0
+---
+# Single camera + Blue #4 small armor plate configuration (47.5 Hz)
+camera:
+   fx: 1748.6161
+   fy: 1748.5958
+   cx: 705.5535
+   cy: 553.4645
+   dist: [ -0.081666, 0.112369, 0.000572, -0.001226, 0.0 ]
+   device_index: 0
+   exposure_us: 2500.
+   gain_db: 14.0
+   balance_white_auto: "Off"
+   frame_rate: 47.5
+
+detector:
+   enemy_color: "blue"
+   channel_diff_threshold: 45
+   min_light_length: 8.
+   min_light_aspect: 1.15
+   max_light_aspect: 40.
+   min_fill_ratio: 0.30
+   max_light_tilt_deg: 58.
+   reject_horizontal_lights: 0
+   merge_split_lights: 1
+   merge_max_gap_ratio: 0.5
+   max_pair_angle_diff_deg: 22.
+   pitch_pair_angle_diff_deg: 65.
+   max_length_ratio: 2.4
+   max_center_y_diff: 1.1
+   max_pair_roll_ratio: 0.70
+   min_gap_ratio: 0.08
+   max_gap_ratio: 10.5
+   min_plate_ratio: 0.65
+   max_plate_ratio: 12.0
+   large_plate_ratio: 3.2
+   reject_contained_lights: 1
+   refine_corners: 1
+   classify_threshold: 0.55
+   ignore_classes: [ "negative" ]
+   lowlight_number_enhance: 1
+   allow_unclassified_fallback: 0
+   single_light_enable: 1
+   single_light_track_only: 0
+   single_light_min_len: 16.
+   single_light_conf_cold: 0.94
+   single_light_conf_track: 0.70
+   single_light_shear_enable: 1
+   single_light_bezel_shift: 0.55
+   partial_template_enable: 1
+   partial_template_min_dice: 0.76
+   partial_template_min_cov: 0.52
+   partial_template_max_leak: 0.25
+   digit_fusion_enable: 1
+   digit_bar_height_ratio: 0.55
+   digit_armor_width_ratio: 1.753
+   digit_fit_min_conf: 0.75
+   digit_only_enable: 1
+   digit_only_min_conf: 0.90
+   digit_only_max_streak: 15
+   saturated_core_merge: 1
+   saturated_core_gray: 220.
+   roi_enable: 1
+   roi_scale_w: 2.6
+   roi_scale_h: 2.6
+   roi_min_size: 160
+   roi_vel_pad_px: 80
+
+pose:
+   max_reproj_error_px: 0.
+   optimize_yaw: 1
+   armor_pitch_deg: 15.
+   yaw_search_range_deg: 85.
+   yaw_gain: 1.0
+   small_light_width: 0.135
+   small_light_height: 0.055
+   large_light_width: 0.225
+   large_light_height: 0.055
+   yaw_prior_weight: 0.15
+   clipped_bar_depth_guard: 1
+
+tracker:
+   carry_velocity: 1
+   armors_num: 1            # 1 = single-plate test mode, 4 = 4-plate whole-robot / spinning mode
+   max_match_distance: 0.35
+   max_match_yaw_diff: 1.2
+   tracking_thres: 2
+   lost_time_thres: 0.4
+   lost_grace_frames: 4
+   tracking_geom_rescue: 1
+   q_xyz: 0.25
+   q_yaw: 3.
+   q_yaw_walk: 0.05
+   q_yaw_adapt: 1
+   q_acc: 2.0
+   q_r: 3.0e-3
+   q_dz: 1.0e-4
+   obs_freeze_scale: 0.05   # single-plate stabilization (set 1.0 for 4-plate spinning robot)
+   obs_freeze_window: 1.5
+   pixel_noise: 1.0
+   r_yaw: 0.01
+   r_yaw_head_on: 0.02
+   init_radius: 0.25
+   min_radius: 0.12
+   max_radius: 0.4
+   q_adapt_max: 20.
+   nis_ema_alpha: 0.2
+   nis_rise_alpha: 0.55
+   nis_manoeuvre_thres: 7.5
+   singer_tau: 0.0
+   acc_tau: 0.18
+   ca_model: 0.0
+   q_z_ratio: 0.85
+   manoeuvre_damp_gain: 0.8
+   manoeuvre_accel_deadzone: 1.5
+   manoeuvre_max_tau_inv: 4.5
+   q_quad_cap: 35.0

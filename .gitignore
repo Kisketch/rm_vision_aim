@@ -1,0 +1,26 @@
+# Build artifacts
+build/
+CMakeUserPresets.json
+
+# IDE
+.vscode/
+
+# Compiler & temp files
+*.o
+*.a
+*.swp
+*.swo
+*~
+
+# Large binary media & raw datasets (distributed via GitHub Release v1.0.0)
+*.avi
+*.mp4
+*.tar
+*.tar.gz
+data/calibration/*.png
+SHA256SUMS.txt
+
+# Keep small baseline images, preview screenshot, config, models & folder placeholders
+!data/images/*.jpg
+!docs/assets/*.jpg
+!.gitkeep
