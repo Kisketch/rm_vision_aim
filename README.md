@@ -288,7 +288,8 @@ Memory stays constant at **~28–35 MB** (`match_hist_` adds ~3 KB). Update four
 3. Raise `detector.digit_only_max_streak: 15 → 45` (~0.27 s `0L+D` coast cap).
 4. Optional USB/driver safety margin: bump `MV_CC_SetImageNodeNum` from `2` to `3` in `src/mvs_camera.cpp` (+1.5–4.7 MB).
 5. The fallback search uses the OpenCV thread pool by default (`detector.fallback_threads: 0`); on a small robot PC, or to leave CPU for other processes, set `2`–`4`, or `1` for strictly sequential search. Detections are the same either way.
-6. After changing the robot PC or USB controller, re-measure the transfer latency with `./build/camera_ts_probe` and set `camera.transfer_latency_us` (default `-1` estimates it from the payload, with a coefficient measured under VMware USB3 passthrough); check unplug recovery with `./scripts/camera_unplug_test.sh reconnect`. See [docs/TESTING.md](docs/TESTING.md) section 5.
+6. Real-time scheduling: once permitted, run `./build/plate_headless --rt --stats 10` (`SCHED_FIFO`; with every CPU saturated it cut the wake-up delay p99 from ~3 ms to ~0.1 ms). Add `--cpus 2,3` only for cores kept free with `isolcpus=`. Permissions, measurements and caveats are in [docs/TESTING.md](docs/TESTING.md) section 5.6; the `runtime:` config section does the same.
+7. After changing the robot PC or USB controller, re-measure the transfer latency with `./build/camera_ts_probe` and set `camera.transfer_latency_us` (default `-1` estimates it from the payload, with a coefficient measured under VMware USB3 passthrough); check unplug recovery with `./scripts/camera_unplug_test.sh reconnect`. See [docs/TESTING.md](docs/TESTING.md) section 5.
 
 ## Limitations and open problems
 

@@ -38,6 +38,7 @@ set(AUTOAIM_CORE_SOURCES
     src/pose.cpp
     src/tracker.cpp
     src/pipeline.cpp
+    src/realtime.cpp
 )
 if (AUTOAIM_HAS_MVS)
     list(APPEND AUTOAIM_CORE_SOURCES src/mvs_camera.cpp)

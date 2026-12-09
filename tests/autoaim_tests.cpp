@@ -16,6 +16,10 @@
 #include "autoaim/config.hpp"
 #include "autoaim/detector.hpp"
 #include "autoaim/pipeline.hpp"
+#include "autoaim/realtime.hpp"
+
+#include <pthread.h>
+#include <sched.h>
 
 namespace {
 
@@ -246,6 +250,53 @@ void testConfigUnknownKeysAndValidation() {
     autoaim::Config bad;
     bad.detector.fallback_threads = -1;
     CHECK(!bad.validate().empty());
+
+    // runtime section: read, unknown-key free, validated
+    {
+        std::ofstream f(path);
+        f << "%YAML:1.0\n---\nruntime:\n   realtime: 1\n   rt_priority: 70\n   cpu_affinity: [2, 3]\n"
+             "   lock_memory: 1\n";
+    }
+    autoaim::Config rcfg = autoaim::Config::load(path.string(), &unknown);
+    std::filesystem::remove(path);
+    CHECK(unknown.empty());
+    CHECK(rcfg.runtime.realtime && rcfg.runtime.lock_memory && rcfg.runtime.rt_priority == 70);
+    CHECK(rcfg.runtime.cpu_affinity == std::vector<int>({2, 3}));
+    autoaim::Config bad_rt;
+    bad_rt.runtime.rt_priority = 0;
+    CHECK(!bad_rt.validate().empty());
+}
+
+void testRealtimeHelpers() {
+    std::vector<int> cpus;
+    CHECK(autoaim::parseCpuList("2,3", cpus) && cpus == std::vector<int>({2, 3}));
+    CHECK(autoaim::parseCpuList(" 1-3 , 7", cpus) && cpus == std::vector<int>({1, 2, 3, 7}));
+    CHECK(!autoaim::parseCpuList("", cpus));
+    CHECK(!autoaim::parseCpuList("3-1", cpus));
+    CHECK(!autoaim::parseCpuList("a,b", cpus));
+
+    // Pin this thread to CPU 0, then restore its original mask.
+    cpu_set_t original;
+    CHECK(pthread_getaffinity_np(pthread_self(), sizeof(original), &original) == 0);
+    const auto pinned = autoaim::pinToCpus({0});
+    CHECK(pinned.ok);
+    cpu_set_t now;
+    pthread_getaffinity_np(pthread_self(), sizeof(now), &now);
+    CHECK(CPU_COUNT(&now) == 1 && CPU_ISSET(0, &now));
+    pthread_setaffinity_np(pthread_self(), sizeof(original), &original);
+
+    // A CPU that does not exist is reported, never applied.
+    const auto missing = autoaim::pinToCpus({100000});
+    CHECK(!missing.ok && missing.message.find("does not exist") != std::string::npos);
+
+    // SCHED_FIFO: either granted (then undone) or a clear "not permitted" message.
+    const auto prio = autoaim::setRealtimePriority(10);
+    if (prio.ok) {
+        sched_param sp{};
+        pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+    } else {
+        CHECK(prio.message.find("not permitted") != std::string::npos);
+    }
 }
 
 }  // namespace
@@ -258,6 +309,7 @@ int main() {
         {"classifier thread safety", testClassifierThreadSafety},
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
+        {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
     };
     int failed_tests = 0;
     for (const auto& [name, fn] : tests) {

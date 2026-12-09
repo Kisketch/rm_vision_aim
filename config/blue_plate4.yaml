@@ -117,3 +117,12 @@ tracker:
    manoeuvre_accel_deadzone: 1.5
    manoeuvre_max_tau_inv: 4.5
    q_quad_cap: 35.0
+
+# Scheduling of plate_headless (docs/TESTING.md 5.6). Independent settings; each one that is not
+# permitted only prints a warning. SCHED_FIFO needs CAP_SYS_NICE or an rtprio limit:
+#   sudo setcap cap_sys_nice,cap_ipc_lock=ep build/plate_headless
+runtime:
+   realtime: 0              # 1 = SCHED_FIFO for the processing thread (same as --rt)
+   rt_priority: 50          # 1-99
+   cpu_affinity: []         # e.g. [2, 3]: only for CPUs kept free with isolcpus= (shared CPUs make it worse)
+   lock_memory: 0           # mlockall after warm-up; also makes thread stacks resident (RSS grows)

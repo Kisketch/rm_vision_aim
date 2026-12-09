@@ -138,11 +138,21 @@ struct TrackerConfig {
     double q_quad_cap = 35.0;
 };
 
+// Scheduling of the headless runtime (plate_headless); see autoaim/realtime.hpp. The three
+// settings are independent; each one that is not permitted only prints a warning.
+struct RuntimeConfig {
+    bool realtime = false;          // SCHED_FIFO for the processing thread (also --rt)
+    int rt_priority = 50;           // its SCHED_FIFO priority, 1-99
+    std::vector<int> cpu_affinity;  // pin the whole process to these CPUs; empty = unpinned
+    bool lock_memory = false;       // mlockall(MCL_CURRENT) after warm-up (grows the resident set)
+};
+
 struct Config {
     CameraConfig camera;
     DetectorConfig detector;
     PoseConfig pose;
     TrackerConfig tracker;
+    RuntimeConfig runtime;
 
     // Loads and validates; unknown keys are printed to stderr as warnings.
     static Config load(const std::string& path);

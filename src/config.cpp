@@ -1,5 +1,6 @@
 #include "autoaim/config.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <set>
@@ -49,6 +50,12 @@ void getStrings(Section& n, const char* key, std::vector<std::string>& v) {
     if (child.empty()) return;
     v.clear();
     for (const auto& item : child) v.push_back(static_cast<std::string>(item));
+}
+void getInts(Section& n, const char* key, std::vector<int>& v) {
+    const cv::FileNode child = n[key];
+    if (child.empty()) return;
+    v.clear();
+    for (const auto& item : child) v.push_back(static_cast<int>(item));
 }
 void getDoubles(Section& n, const char* key, std::vector<double>& v) {
     const cv::FileNode child = n[key];
@@ -200,17 +207,24 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(t, "manoeuvre_max_tau_inv", c.tracker.manoeuvre_max_tau_inv);
     get(t, "q_quad_cap", c.tracker.q_quad_cap);
 
+    Section rt(fs, "runtime");
+    get(rt, "realtime", c.runtime.realtime);
+    getInts(rt, "cpu_affinity", c.runtime.cpu_affinity);
+    get(rt, "rt_priority", c.runtime.rt_priority);
+    get(rt, "lock_memory", c.runtime.lock_memory);
+
     if (unknown_keys) {
         unknown_keys->clear();
         const cv::FileNode root = fs.root();
         if (root.isMap()) {
             for (const auto& section : root) {
                 const std::string name = section.name();
-                if (name != "camera" && name != "detector" && name != "pose" && name != "tracker")
+                if (name != "camera" && name != "detector" && name != "pose" && name != "tracker" &&
+                    name != "runtime")
                     unknown_keys->push_back(name);
             }
         }
-        for (const Section* sec : {&cam, &d, &p, &t}) sec->collectUnknown(*unknown_keys);
+        for (const Section* sec : {&cam, &d, &p, &t, &rt}) sec->collectUnknown(*unknown_keys);
     }
 
     const auto problems = c.validate();
@@ -300,6 +314,9 @@ std::vector<std::string> Config::validate() const {
     need(tracker.manoeuvre_max_tau_inv >= 0.0 && tracker.manoeuvre_max_tau_inv <= 20.0,
          "tracker.manoeuvre_max_tau_inv must be in [0, 20]");
     need(tracker.q_quad_cap > 0.0, "tracker.q_quad_cap must be > 0");
+    need(runtime.rt_priority >= 1 && runtime.rt_priority <= 99, "runtime.rt_priority must be in [1, 99]");
+    need(std::all_of(runtime.cpu_affinity.begin(), runtime.cpu_affinity.end(), [](int c) { return c >= 0; }),
+         "runtime.cpu_affinity entries must be >= 0");
     return e;
 }
 

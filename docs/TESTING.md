@@ -76,6 +76,11 @@ python3 scripts/regression_report.py outputs/run_old outputs/run_new
 AUTOAIM_CAMERA_TS_STATS=10 ./build/plate_headless --config config/blue_plate4.yaml
 ```
 
+```bash
+# 实时调度模式实车运行（SCHED_FIFO，需先授权），每 10 秒打印延迟与帧间隔统计（第 5.6 节）
+./build/plate_headless --config config/blue_plate4.yaml --rt --stats 10
+```
+
 ---
 
 ## 0. 单元测试与一键验收（ctest）
@@ -297,6 +302,71 @@ AUTOAIM_CAMERA_TS_STATS=10 ./build/plate_headless --config config/blue_plate4.ya
 ```
 
 用模拟相机检验 `DeviceClockSync`（[include/autoaim/device_clock.hpp](../include/autoaim/device_clock.hpp)）。参考输出：曝光起点最大误差空闲 `0.02~0.06 ms`、重负载 `0.19~0.51 ms`，`+20 ms` 时钟跳变后 `3.00 s` 重新锚定，最后一行 `ALL OK`。
+
+### 5.6 实时调度模式与抖动测量
+
+操作系统调度会让个别帧多等 10 ms 以上，与算法本身无关；`165 Hz` 下一次就会掉帧。`plate_headless` 的实时模式用三项相互独立的设置压住这类尖峰，任何一项没有权限时只打印 `[RT] WARNING` 并照常运行：
+
+| 设置（YAML `runtime:` / 命令行） | 作用 | 需要的权限 |
+| :--- | :--- | :--- |
+| `cpu_affinity: [2, 3]` / `--cpus 2,3` | 整个进程绑定到这些 CPU；OpenCV 线程池随之缩到同样数量，避免超额并行 | 无 |
+| `realtime: 1` / `--rt`（`rt_priority` / `--rt-priority`，默认 50） | 处理线程使用 `SCHED_FIFO`，CPU 被占满时直接抢占其他进程 | `CAP_SYS_NICE` 或 `rtprio` 限额 |
+| `lock_memory: 1` / `--lock-memory` | 预热后 `mlockall`，避免换页；会让线程栈和库全部常驻，实测常驻内存 `29 → 49 MB` | `CAP_IPC_LOCK` 或足够的 `memlock` 限额 |
+
+授予权限（二选一；**每次重新编译后 `setcap` 都要重做**，因为可执行文件被替换了）：
+
+```bash
+sudo setcap cap_sys_nice,cap_ipc_lock=ep build/plate_headless
+```
+
+```bash
+# 或者给用户 rtprio 限额：在 /etc/security/limits.conf 末尾加一行（用户名换成自己的），然后重新登录
+echo "$USER - rtprio 90" | sudo tee -a /etc/security/limits.conf
+```
+
+车载电脑上的推荐做法（依据见下方实测）：
+
+- **一定要开 `--rt`**：CPU 被占满时，它把唤醒延迟从约 3 ms 压到约 0.1 ms。
+- **绑核要配合隔离**：只有先用内核参数 `isolcpus=2,3`（或 systemd 的 `CPUAffinity=`）把其他进程挡在这两个核之外，再加 `--cpus 2,3` 才有收益；如果绑到的核仍和其他进程共用，OpenCV 线程池被限制在少数核上，效果反而略差。
+
+启动时会打印每一项是否生效：
+
+```text
+[RT] CPU affinity: pinned to CPUs 2,3
+[RT] OpenCV threads: 2
+[RT] SCHED_FIFO priority 50 on the processing thread
+```
+
+**测量抖动。** 实机运行加 `--stats 10`，每 10 秒在标准错误输出一行，退出时再打印全程汇总：
+
+```text
+[STATS] 2.0 s, 96 frames | algo ms p50 0.11 p99 0.25 p99.9 0.25 max 0.25 | frame interval ms p50 21.06 p99 21.26 p99.9 21.26 max 21.26 | late frames 0
+[STATS] total, 300 frames | algo ms p50 0.06 p99 0.16 p99.9 0.25 max 0.25 | frame interval ms p50 21.06 p99 21.25 p99.9 21.37 max 21.37 | late frames 0
+```
+
+（上面是 2026-12-09 在 `MV-CS016-10UC` 上以 `--stats 2 --max-frames 300` 实测的输出，画面里没有装甲板，所以处理耗时很低。）
+
+`algo` 是每帧处理耗时；`frame interval` 是相邻两帧的取帧间隔；`late frames` 是间隔超过 1.5 个帧周期的次数（即漏了一帧）。实时模式生效时，`late frames` 应为 0，`algo` 的 max 应留在帧周期以内。
+
+**不接相机时的对比测试。** 必须加 `--pace`，让自检像相机循环一样按帧率处理、帧间空闲：
+
+```bash
+./build/plate_headless --self-test --iters 3000 --pace 165          # 普通优先级
+./build/plate_headless --self-test --iters 3000 --pace 165 --rt     # SCHED_FIFO
+```
+
+多出的一行 `Wake-up delay` 是线程到点后实际被唤醒的延迟，`overruns` 是错过 165 Hz 节拍的次数。**不要用不加 `--pace` 的自检测 `--rt`**：循环从不空闲，会耗尽内核给实时线程的预算（`sched_rt_runtime_us`，每秒 0.95 s），每秒被冻结约 50 ms，测出来的最慢一帧固定在约 50 ms，这是测试方法的问题，不是实时模式的问题（程序会打印提示）。真实相机循环每帧处理约 0.3 ms 后就在等下一帧，只占约 1.5% 的时间，不会触发这个限制。
+
+参考实测（2026-12-09，VMware 虚拟机 12 核，`--iters 3000 --pace 165`，两轮；用 12 个 Python 死循环进程占满全部 CPU，模拟车上其他程序抢 CPU）：
+
+| 条件 | 唤醒延迟 p99 | 最慢唤醒 | 最慢一帧处理 | 错过节拍 |
+| :--- | :---: | :---: | :---: | :---: |
+| 空闲，普通优先级 | `0.14~0.17` | `0.35~5.28`* | `0.68~2.14` | 0 |
+| **CPU 占满，普通优先级** | **`2.95~3.25`** | **`4.55~6.49`** | **`3.21~4.13`** | **1~2** |
+| **CPU 占满，`--rt`** | **`0.10~0.14`** | **`0.46~0.53`** | **`0.70~1.08`** | **0** |
+| CPU 占满，`--rt --cpus 10,11`（绑到的核仍与死循环共用） | `0.21~0.25` | `0.67~0.95` | `1.24~1.48` | 0 |
+
+\* 空闲时偶发的约 5 ms 来自宿主机对虚拟机的调度，虚拟机内部无法消除。实际效果以车载电脑上 `--stats` 的输出为准。
 
 ### 相机实测代码清单
 

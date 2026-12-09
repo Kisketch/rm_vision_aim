@@ -288,7 +288,8 @@ ldd ./build/plate_headless
 3. 将 `detector.digit_only_max_streak` 由 `15` 调至 `45`（保持约 `0.27 s` 纯数字滑行上限）。
 4. 若高负载下驱动偶发丢帧，可在 `src/mvs_camera.cpp` 中将 `MV_CC_SetImageNodeNum` 从 `2` 微调至 `3`（仅增约 `1.5–4.7 MB`）。
 5. 兜底搜索默认用 OpenCV 线程池并行评估（`detector.fallback_threads: 0`）；车载电脑核数少、需要给其他进程让出 CPU 时可设为 `2`~`4`，设为 `1` 即恢复严格串行，检测结果不变。
-6. 更换车载电脑或 USB 控制器后，运行 `./build/camera_ts_probe` 重测传输延迟并写入 `camera.transfer_latency_us`（默认 `-1` 按载荷估算，系数测于 VMware USB3 直通）；拔插重连可用 `./scripts/camera_unplug_test.sh reconnect` 验收，详见 [docs/TESTING.md](docs/TESTING.md) 第 5 节。
+6. 实时调度：授权后以 `./build/plate_headless --rt --stats 10` 运行（`SCHED_FIFO`，CPU 被占满时唤醒延迟 p99 从约 3 ms 降到约 0.1 ms）；若已用 `isolcpus=` 隔离出空闲核，再加 `--cpus 2,3` 绑核。权限、实测与注意事项见 [docs/TESTING.md](docs/TESTING.md) 5.6 节；也可写进配置文件的 `runtime:` 段。
+7. 更换车载电脑或 USB 控制器后，运行 `./build/camera_ts_probe` 重测传输延迟并写入 `camera.transfer_latency_us`（默认 `-1` 按载荷估算，系数测于 VMware USB3 直通）；拔插重连可用 `./scripts/camera_unplug_test.sh reconnect` 验收，详见 [docs/TESTING.md](docs/TESTING.md) 第 5 节。
 
 ## 局限与开放问题
 
