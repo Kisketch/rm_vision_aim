@@ -128,6 +128,8 @@ Profiles showed `cv::dnn::readNetFromONNX` + `libprotobuf` inflated binary link 
 
 `PoseEstimator` solves planar `SOLVEPNP_IPPE` using measured 6 mm intrinsics (`fx ≈ 1748.6 px`, `RMS = 0.175 px`), screens physical invariants (positive depth, finite matrix, plausible pitch), and refines yaw via coarse-to-fine reprojection search weighted by prior continuity (`yaw_prior_weight: 0.15`).
 
+**The armor model includes roll (`pose.estimate_roll: 1`).** The old yaw/fixed-pitch model could not fit a plate tilted in the image, so the tilt leaked into yaw (~1.5 deg of false yaw per degree of tilt): only 27% of the frames in the 13 recordings are tilted under 2 deg, and the reprojection error grew linearly with tilt (correlation 0.90, 27 px at 10–15 deg). Roll now starts from the IPPE solution, is refined after the yaw search, and yaw is refined once more: median reprojection error **`13.0 → 2.7 px`**, flat across tilt, two-bar yaw frame-to-frame noise **−36%**, distance unchanged. `0` reproduces the old results frame for frame. Check it with `scripts/pose_report.py`.
+
 `WholeRobotTracker` maintains a 13-dimensional state vector `[xc, vxc, yc, vyc, zc, vzc, yaw, v_yaw, r1, r2, dz, ...]` with:
 - **Anisotropic measurement covariance**: tight transverse sigma (`pixel_noise = 1.0 px`) vs coarser radial depth noise along the ray.
 - **Z-symmetric perpendicular-acceleration Singer damping**: adapts to sharp lateral reverses (`manoeuvre_damp_gain: 0.8`, `nis_manoeuvre_thres: 7.5`) without blowing up straight-line velocity leads (`-57.0%` 150 ms 3D error vs raw observations on constant-velocity tests).
@@ -241,6 +243,7 @@ rm_vision_aim/
 │   ├── download_dataset.sh              # Fetches demo video, 12 raw clips & 23 calibration PNGs from Release v1.0.0
 │   ├── run_video_regression.sh          # Batch regression runner across all rec_*.avi clips (optional per-frame CSV)
 │   ├── regression_report.py             # Summaries, frame-by-frame run diffs, gate against the golden file
+│   ├── pose_report.py                   # Pose precision and output stability (yaw noise, reprojection, switch steps)
 │   ├── regression_golden.csv            # Frozen per-video detection / tracking / 150 ms error baseline
 │   ├── check_video_regression.sh        # ctest entry for the video regression gate
 │   └── camera_unplug_test.sh            # Live camera: unplug / reconnect and Ctrl-C-while-reconnecting checks

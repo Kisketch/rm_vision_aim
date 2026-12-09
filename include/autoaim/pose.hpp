@@ -34,7 +34,8 @@ private:
     cv::Matx33d R_wc_;
 };
 
-cv::Matx33d armorRotation(double yaw, double pitch);
+// World-from-armor rotation: yaw about z, then pitch about y, then roll about the plate normal (x).
+cv::Matx33d armorRotation(double yaw, double pitch, double roll = 0.0);
 
 class PoseSolver {
 public:
@@ -48,11 +49,12 @@ public:
     const CameraModel& camera() const { return camera_; }
     ArmorGeometry geometryFor(ArmorType type) const;
     std::array<cv::Vec3d, 4> armorCornersFor(const cv::Vec3d& center, double yaw, double pitch,
-                                             ArmorType type) const;
+                                             ArmorType type, double roll = 0.0) const;
     double armorPitchRad() const { return cfg_.armor_pitch_deg * kPi / 180.0; }
 
 private:
-    double reprojectionError(const ArmorDetection& det, const cv::Vec3d& center, double yaw, double pitch) const;
+    double reprojectionError(const ArmorDetection& det, const cv::Vec3d& center, double yaw, double pitch,
+                             double roll) const;
     const CameraModel& camera_;
     PoseConfig cfg_;
 };

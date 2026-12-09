@@ -128,6 +128,8 @@ cmake --build build -j"$(nproc)"
 
 `PoseEstimator` 基于 `6 mm` 实测内参（`fx ≈ 1748.6 px`，`RMS = 0.175 px`）调用 `SOLVEPNP_IPPE`，结合正深度与合理俯仰角筛选候选解，再配合先验连续性（`yaw_prior_weight: 0.15`）作由粗到细偏航角搜索。
 
+**装甲板模型含滚转（`pose.estimate_roll: 1`）。** 旧模型只有偏航与固定俯仰，板子在画面里一倾斜就拟合不上，倾斜会被误算成偏航（约每 1° 倾斜带出 1.5° 假偏航）：13 段录像中只有 27% 的帧倾斜小于 2°，重投影误差随倾斜线性增大（相关系数 0.90，倾斜 10–15° 时达 27 px）。现在滚转从 IPPE 解取初值，在偏航搜索后细化，再回头细化一次偏航：重投影误差中位数 **`13.0 → 2.7 px`** 且不再随倾斜变化，双灯条偏航逐帧噪声降低 **36%**，测距不受影响。设为 `0` 时逐帧还原旧结果。可用 `scripts/pose_report.py` 复核。
+
 `WholeRobotTracker` 维护 13 维状态量并包含两项核心稳定性机制：
 - **各向异性观测噪声**：横向角度噪声紧凑（`pixel_noise = 1.0 px`），径向深度分配较大方差。
 - **Z 对称垂向法向机动自适应 Singer 阻尼**：急停折返时通过 `nis_manoeuvre_thres: 7.5` 与 `manoeuvre_damp_gain: 0.8` 收敛速度过冲；`150 ms` 匀速测试 3D 预测误差降低 **`57.0%`**。
@@ -241,6 +243,7 @@ rm_vision_aim/
 │   ├── download_dataset.sh              # 从 Release v1.0.0 自动拉取并校验视频与标定集
 │   ├── run_video_regression.sh          # 一键顺序回放全部 12 段录像（可导出逐帧 CSV）
 │   ├── regression_report.py             # 汇总 / 两次运行逐帧对比 / 对照冻结基准判定
+│   ├── pose_report.py                   # 位姿精度与输出稳定性（偏航噪声、重投影、切换跳变）
 │   ├── regression_golden.csv            # 12 段录像冻结基准（检出率、追踪率、150 ms 误差）
 │   ├── check_video_regression.sh        # ctest 录像回归闸门入口
 │   └── camera_unplug_test.sh            # 相机实测：拔插重连与重连中 Ctrl-C 的自动判定

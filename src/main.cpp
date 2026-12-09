@@ -272,9 +272,9 @@ void drawOverlay(cv::Mat& vis, const autoaim::DetectorDebug& dbg,
         cv::line(vis, d.corners[1], d.corners[3], box_color, 1);
         const char* tag = d.digit_only ? " [0L]" : (d.single_light ? " [1L]" : "");
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "#%s (%s %.2f) d=%.2fm yaw=%.1f%s", d.number.c_str(),
+        std::snprintf(buf, sizeof(buf), "#%s (%s %.2f) d=%.2fm yaw=%.1f roll=%.1f%s", d.number.c_str(),
                       autoaim::toString(d.type), d.confidence, ao.distance,
-                      ao.yaw * 180.0 / autoaim::kPi, tag);
+                      ao.yaw * 180.0 / autoaim::kPi, ao.roll * 180.0 / autoaim::kPi, tag);
         cv::putText(vis, buf, d.corners[1] + cv::Point2f(0, -10), cv::FONT_HERSHEY_SIMPLEX, 0.65,
                     box_color, 2);
     }
@@ -957,7 +957,7 @@ int main(int argc, char** argv) {
                 std::cerr << "Failed to open dump file: " << dump_path << "\n";
                 return 1;
             }
-            dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,reproj,state,"
+            dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,roll,reproj,state,"
                     "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z\n";
         }
         std::vector<double> algo_hist;
@@ -1006,9 +1006,9 @@ int main(int argc, char** argv) {
                     dump << (a.det.digit_only ? "0L" : (a.det.single_light ? "1L" : "2L")) << ','
                          << a.det.number << ',' << std::setprecision(6) << a.det.confidence << ','
                          << a.position[0] << ',' << a.position[1] << ',' << a.position[2] << ','
-                         << a.distance << ',' << a.yaw << ',' << a.reproj_error << ',';
+                         << a.distance << ',' << a.yaw << ',' << a.roll << ',' << a.reproj_error << ',';
                 } else {
-                    dump << "-,,,,,,,,,";
+                    dump << "-,,,,,,,,,,";
                 }
                 dump << autoaim::toString(tracker.state()) << ',' << std::setprecision(4)
                      << tm.det_ms << ',' << tm.pnp_ms << ',' << tm.ekf_ms << ',' << algo_ms << ','

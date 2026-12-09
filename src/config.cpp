@@ -167,6 +167,7 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(p, "large_light_height", c.pose.large_light_height);
     get(p, "yaw_prior_weight", c.pose.yaw_prior_weight);
     get(p, "clipped_bar_depth_guard", c.pose.clipped_bar_depth_guard);
+    get(p, "estimate_roll", c.pose.estimate_roll);
 
     Section t(fs, "tracker");
     get(t, "armors_num", c.tracker.armors_num);

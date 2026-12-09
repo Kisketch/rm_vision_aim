@@ -21,6 +21,30 @@ cv::Matx33d rotY(double a) {
     const double c = std::cos(a), s = std::sin(a);
     return {c, 0, s, 0, 1, 0, -s, 0, c};
 }
+cv::Matx33d rotX(double a) {
+    const double c = std::cos(a), s = std::sin(a);
+    return {1, 0, 0, 0, c, -s, 0, s, c};
+}
+
+// Golden-section minimum of f on [a, b].
+template <class F>
+double goldenMin(const F& f, double a, double b, int iters) {
+    const double gr = 0.6180339887498949;
+    double c = b - gr * (b - a), d = a + gr * (b - a);
+    double fc = f(c), fd = f(d);
+    for (int it = 0; it < iters; ++it) {
+        if (fc < fd) {
+            b = d, d = c, fd = fc;
+            c = b - gr * (b - a);
+            fc = f(c);
+        } else {
+            a = c, c = d, fc = fd;
+            d = a + gr * (b - a);
+            fd = f(d);
+        }
+    }
+    return 0.5 * (a + b);
+}
 
 }  // namespace
 
@@ -52,7 +76,10 @@ cv::Point2d CameraModel::project(const cv::Vec3d& world) const {
     return img[0];
 }
 
-cv::Matx33d armorRotation(double yaw, double pitch) { return rotZ(yaw) * rotY(pitch); }
+cv::Matx33d armorRotation(double yaw, double pitch, double roll) {
+    // roll == 0 keeps the exact yaw/pitch-only arithmetic of the original model.
+    return roll == 0.0 ? rotZ(yaw) * rotY(pitch) : rotZ(yaw) * rotY(pitch) * rotX(roll);
+}
 
 PoseSolver::PoseSolver(const CameraModel& camera, const PoseConfig& cfg)
     : camera_(camera), cfg_(cfg) {
@@ -70,19 +97,19 @@ ArmorGeometry PoseSolver::geometryFor(ArmorType type) const {
 }
 
 std::array<cv::Vec3d, 4> PoseSolver::armorCornersFor(const cv::Vec3d& center, double yaw,
-                                                     double pitch, ArmorType type) const {
+                                                     double pitch, ArmorType type, double roll) const {
     const ArmorGeometry g = geometryFor(type);
     const double hw = g.light_width / 2, hh = g.light_height / 2;
     const cv::Vec3d local[4] = {{0, hw, -hh}, {0, hw, hh}, {0, -hw, hh}, {0, -hw, -hh}};
-    const cv::Matx33d R = armorRotation(yaw, pitch);
+    const cv::Matx33d R = armorRotation(yaw, pitch, roll);
     std::array<cv::Vec3d, 4> out;
     for (int i = 0; i < 4; ++i) out[i] = center + R * local[i];
     return out;
 }
 
 double PoseSolver::reprojectionError(const ArmorDetection& det, const cv::Vec3d& center, double yaw,
-                                     double pitch) const {
-    const auto corners = armorCornersFor(center, yaw, pitch, det.type);
+                                     double pitch, double roll) const {
+    const auto corners = armorCornersFor(center, yaw, pitch, det.type, roll);
     double err = 0;
     for (int i = 0; i < 4; ++i) {
         const cv::Point2d p = camera_.project(corners[i]);
@@ -122,6 +149,7 @@ bool PoseSolver::solve(const ArmorDetection& det, ArmorObservation& out,
     int best = -1;
     double best_cost = 1e18;
     double best_yaw = 0;
+    double best_roll = 0;
     double best_pitch = expected_pitch;
     double best_err = 1e9;
     cv::Vec3d best_t;
@@ -162,6 +190,7 @@ bool PoseSolver::solve(const ArmorDetection& det, ArmorObservation& out,
             best_cost = cost;
             best = i;
             best_yaw = yaw;
+            best_roll = std::atan2(R_wa(2, 1), R_wa(2, 2));  // in-plane tilt of this IPPE solution
             best_pitch = pitch;
             best_err = err;
             best_t = t_w;
@@ -222,12 +251,15 @@ bool PoseSolver::solve(const ArmorDetection& det, ArmorObservation& out,
             ? best_pitch
             : expected_pitch;
 
+    // Roll starts from the IPPE solution (the in-plane angle is the best-observed one) and is
+    // refined after the yaw search; with estimate_roll off the model stays yaw/pitch-only.
+    double roll = (cfg_.estimate_roll && std::isfinite(best_roll)) ? best_roll : 0.0;
     if (cfg_.optimize_yaw) {
         const double los = std::atan2(best_t[1], best_t[0]);
         const double range = cfg_.yaw_search_range_deg * kPi / 180.0;
         const double step = 2.0 * kPi / 180.0;
         const auto evalYaw = [&](double y) {
-            double e = reprojectionError(det, best_t, y, solve_pitch);
+            double e = reprojectionError(det, best_t, y, solve_pitch, roll);
             if (prior_yaw.has_value() && cfg_.yaw_prior_weight > 0.0) {
                 const double dy = wrapAngle(y - *prior_yaw);
                 e += cfg_.yaw_prior_weight * dy * dy;
@@ -242,24 +274,15 @@ bool PoseSolver::solve(const ArmorDetection& det, ArmorObservation& out,
             const double e = evalYaw(los + dy);
             if (e < e_best) e_best = e, y_best = los + dy;
         }
-        double a = std::max(los + lo_dy, y_best - step);
-        double b = std::min(los + hi_dy, y_best + step);
-        const double gr = 0.6180339887498949;
-        double c = b - gr * (b - a), dd = a + gr * (b - a);
-        double fc = evalYaw(c);
-        double fd = evalYaw(dd);
-        for (int it = 0; it < 16; ++it) {
-            if (fc < fd) {
-                b = dd, dd = c, fd = fc;
-                c = b - gr * (b - a);
-                fc = evalYaw(c);
-            } else {
-                a = c, c = dd, fc = fd;
-                dd = a + gr * (b - a);
-                fd = evalYaw(dd);
-            }
+        const double y_lo = los + lo_dy, y_hi = los + hi_dy;
+        double yaw = goldenMin(evalYaw, std::max(y_lo, y_best - step), std::min(y_hi, y_best + step), 16);
+        if (cfg_.estimate_roll) {
+            // Refine roll within +/-11.5 deg with yaw fixed, then yaw once more with that roll.
+            const auto evalRoll = [&](double r) { return reprojectionError(det, best_t, yaw, solve_pitch, r); };
+            roll = goldenMin(evalRoll, roll - 0.2, roll + 0.2, 20);
+            yaw = goldenMin(evalYaw, std::max(y_lo, yaw - step), std::min(y_hi, yaw + step), 16);
         }
-        out.yaw = wrapAngle(0.5 * (a + b));
+        out.yaw = wrapAngle(yaw);
     }
 
     if (cfg_.yaw_gain != 1.0) {
@@ -267,12 +290,13 @@ bool PoseSolver::solve(const ArmorDetection& det, ArmorObservation& out,
         out.yaw = wrapAngle(los + cfg_.yaw_gain * wrapAngle(out.yaw - los));
     }
 
-    out.reproj_error = reprojectionError(det, best_t, out.yaw, solve_pitch);
+    out.roll = wrapAngle(roll);
+    out.reproj_error = reprojectionError(det, best_t, out.yaw, solve_pitch, roll);
     for (double v : out.position.val)
         if (!std::isfinite(v)) return false;
     if (!std::isfinite(out.yaw) || !std::isfinite(out.reproj_error) || !std::isfinite(out.distance))
         return false;
-    for (const auto& p : armorCornersFor(best_t, out.yaw, solve_pitch, det.type))
+    for (const auto& p : armorCornersFor(best_t, out.yaw, solve_pitch, det.type, roll))
         if (!(camera_.worldToCamera(p)[2] > 0)) return false;
     if (!(out.distance > 0.10 && out.distance < 30.0)) return false;
     if (cfg_.max_reproj_error_px > 0 && out.reproj_error > cfg_.max_reproj_error_px) return false;

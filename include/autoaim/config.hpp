@@ -96,6 +96,9 @@ struct PoseConfig {
     double large_light_height = 0.055;
     double yaw_prior_weight = 0.15;
     bool clipped_bar_depth_guard = true;
+    // Model the plate's roll (in-plane tilt). Without it, a tilted plate cannot fit the
+    // yaw/pitch-only model and the tilt leaks into the yaw estimate (~1.5 deg yaw per deg tilt).
+    bool estimate_roll = true;
 };
 
 struct TrackerConfig {

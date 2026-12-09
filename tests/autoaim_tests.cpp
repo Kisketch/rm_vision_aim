@@ -16,6 +16,7 @@
 #include "autoaim/config.hpp"
 #include "autoaim/detector.hpp"
 #include "autoaim/pipeline.hpp"
+#include "autoaim/pose.hpp"
 #include "autoaim/realtime.hpp"
 
 #include <pthread.h>
@@ -267,6 +268,56 @@ void testConfigUnknownKeysAndValidation() {
     CHECK(!bad_rt.validate().empty());
 }
 
+// A plate rendered with known yaw and in-plane tilt (roll) is recovered by the solver. With the
+// yaw/pitch-only model the tilt cannot be fitted: the reprojection error grows and leaks into yaw.
+void testPoseRecoversRoll() {
+    const autoaim::Config cfg = loadConfig();
+    const autoaim::CameraModel cam(cfg.camera);
+    const double deg = autoaim::kPi / 180.0;
+    const cv::Vec3d center(1.0, 0.08, 0.03);
+    const double los = std::atan2(center[1], center[0]);
+    const double pitch = cfg.pose.armor_pitch_deg * deg;
+    for (double roll_deg : {0.0, 8.0, -15.0}) {
+        const double yaw = los + 20.0 * deg, roll = roll_deg * deg;
+        autoaim::PoseConfig pc = cfg.pose;
+        const autoaim::PoseSolver renderer(cam, pc);
+        const auto pts = renderer.armorCornersFor(center, yaw, pitch, autoaim::ArmorType::SMALL, roll);
+        autoaim::ArmorDetection det;
+        det.type = autoaim::ArmorType::SMALL;
+        det.number = "4";
+        for (int i = 0; i < 4; ++i) det.corners[i] = cv::Point2f(cam.project(pts[i]));
+        // corners: 0 left-bottom, 1 left-top, 2 right-top, 3 right-bottom
+        const auto bar = [](autoaim::Light& l, const cv::Point2f& top, const cv::Point2f& bottom) {
+            l.top = top;
+            l.bottom = bottom;
+            l.center = 0.5f * (top + bottom);
+            l.length = static_cast<float>(cv::norm(top - bottom));
+            l.width = 6.f;
+        };
+        bar(det.left, det.corners[1], det.corners[0]);
+        bar(det.right, det.corners[2], det.corners[3]);
+        det.center = 0.25f * (det.corners[0] + det.corners[1] + det.corners[2] + det.corners[3]);
+        for (bool estimate : {true, false}) {
+            pc.estimate_roll = estimate;
+            const autoaim::PoseSolver solver(cam, pc);
+            autoaim::ArmorObservation obs;
+            CHECK(solver.solve(det, obs));
+            const double yaw_err = std::abs(autoaim::wrapAngle(obs.yaw - yaw)) / deg;
+            const double roll_err = std::abs(autoaim::wrapAngle(obs.roll - roll)) / deg;
+            std::printf("  roll %+5.1f deg, estimate_roll=%d: yaw error %5.2f deg, roll error %5.2f deg, "
+                        "reprojection %5.2f px\n",
+                        roll_deg, estimate ? 1 : 0, yaw_err, estimate ? roll_err : roll_deg, obs.reproj_error);
+            if (estimate) {
+                CHECK(yaw_err < 1.0);
+                CHECK(roll_err < 0.5);
+                CHECK(obs.reproj_error < 0.5);
+            } else if (roll_deg != 0.0) {
+                CHECK(obs.reproj_error > 3.0);  // the yaw/pitch-only model cannot fit a tilted plate
+            }
+        }
+    }
+}
+
 void testRealtimeHelpers() {
     std::vector<int> cpus;
     CHECK(autoaim::parseCpuList("2,3", cpus) && cpus == std::vector<int>({2, 3}));
@@ -310,6 +361,7 @@ int main() {
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
+        {"pose solver recovers yaw and roll", testPoseRecoversRoll},
     };
     int failed_tests = 0;
     for (const auto& [name, fn] : tests) {

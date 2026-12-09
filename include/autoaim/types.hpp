@@ -66,6 +66,7 @@ struct ArmorObservation {
     ArmorDetection det;
     cv::Vec3d position;
     double yaw = 0.0;
+    double roll = 0.0;  // in-plane rotation about the plate normal (0 when pose.estimate_roll is off)
     double distance = 0.0;
     double reproj_error = 0.0;
     double image_center_dist = 0.0;
