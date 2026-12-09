@@ -76,6 +76,9 @@ struct DetectorConfig {
     bool digit_only_enable = true;
     double digit_only_min_conf = 0.90;
     int digit_only_max_streak = 15;
+    // Fallback hypotheses evaluated in parallel per batch: 0 = cv::getNumThreads(),
+    // 1 = strictly sequential. Results are identical either way; only latency changes.
+    int fallback_threads = 0;
 };
 
 struct PoseConfig {
@@ -138,7 +141,10 @@ struct Config {
     PoseConfig pose;
     TrackerConfig tracker;
 
+    // Loads and validates; unknown keys are printed to stderr as warnings.
     static Config load(const std::string& path);
+    // Same, but returns unknown keys ("section.key") to the caller instead of printing them.
+    static Config load(const std::string& path, std::vector<std::string>* unknown_keys);
     std::vector<std::string> validate() const;
 };
 

@@ -54,16 +54,6 @@ cv::Point2d CameraModel::project(const cv::Vec3d& world) const {
 
 cv::Matx33d armorRotation(double yaw, double pitch) { return rotZ(yaw) * rotY(pitch); }
 
-std::array<cv::Vec3d, 4> armorCorners(const cv::Vec3d& center, double yaw, double pitch, ArmorType type) {
-    const ArmorGeometry& g = geometryOf(type);
-    const double hw = g.light_width / 2, hh = g.light_height / 2;
-    const cv::Vec3d local[4] = {{0, hw, -hh}, {0, hw, hh}, {0, -hw, hh}, {0, -hw, -hh}};
-    const cv::Matx33d R = armorRotation(yaw, pitch);
-    std::array<cv::Vec3d, 4> out;
-    for (int i = 0; i < 4; ++i) out[i] = center + R * local[i];
-    return out;
-}
-
 PoseSolver::PoseSolver(const CameraModel& camera, const PoseConfig& cfg)
     : camera_(camera), cfg_(cfg) {
     if (!std::isfinite(cfg.max_reproj_error_px) || cfg.max_reproj_error_px < 0)

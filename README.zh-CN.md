@@ -43,7 +43,7 @@
 
 ## 快速上手
 
-Ubuntu 22.04+（Linux）、CMake ≥ 3.16、C++17 编译器、OpenCV 4 与海康 MVS SDK（`/opt/MVS`）。克隆编译后可先离线秒测，再拉取 Release `v1.0.0` 视频包：
+Ubuntu 22.04+（Linux）、CMake ≥ 3.16、C++17 编译器、OpenCV 4 与海康 MVS SDK（`/opt/MVS`，仅实时相机需要：未安装时自动关闭相机模式，录像/图片/基准/自检照常可用）。克隆编译后可先离线秒测，再拉取 Release `v1.0.0` 视频包：
 
 ```bash
 git clone https://github.com/Kisketch/rm_vision_aim.git
@@ -56,6 +56,7 @@ cmake --build build -j"$(nproc)"
 ./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_blue_on.jpg --no-gui
 ./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_off.jpg --no-gui
 ./build/plate_test --config config/blue_plate4.yaml --benchmark
+(cd build && ctest --output-on-failure)   # 单元测试 + 自检（有录像时附带录像回归闸门）
 
 ./scripts/download_dataset.sh
 ./scripts/run_video_regression.sh
@@ -159,6 +160,23 @@ Ubuntu 22.04.5 LTS（Intel Core Ultra 9 275HX 单线程 Release `-O3 -march=nati
 | 峰值常驻内存（`VmHWM`） | `97.6–101.9 MB` | `86.5–90.5 MB` | **`27.5–27.8 MB`**（`28,136–28,484 KB`） | **内存降 `72.4%`** |
 | `165 Hz` 高帧率扩展（帧周期 `6.06 ms`） | — | — | **恒定内存（`match_hist_` 仅增 `~3 KB`）** | 算力余量 `6.4×–60×` |
 
+**兜底链路尾延迟优化（检测结果逐帧不变）。** 平均耗时早已够低，真正威胁 `165 Hz` 预算的是难帧：每帧耗时约等于 `0.3 ms + ~50 µs × 数字分类次数`，单灯条/数字融合兜底一帧最多要分类 160 次。对此做了三件事，且**全部保持输出逐位一致**：
+- ROI 未命中、转全帧重扫时，不再重复评估 ROI 那一遍已经失败的灯条和灯条对；
+- 兜底候选彼此独立，改为"并行推测评估、按原顺序提交"（`detector.fallback_threads`，`0` 为自动，`1` 为严格串行）；
+- 热点微优化：分位数用直方图代替 4 次 `nth_element`，角点 PCA 跳过权重恰为 0 的背景像素，分类器缓冲区改为线程局部。
+
+全部 12 段录像（16,985 帧）上交替运行 3 轮、逐帧取中位数的 A/B 结果：
+
+| 指标 | 优化前 | 优化后 | 变化 |
+|---|---:|---:|---|
+| 平均 / p50 | `0.456 / 0.336 ms` | `0.370 / 0.330 ms` | 平均 `−19%` |
+| p95 / p99 | `1.20 / 3.73 ms` | `0.67 / 1.89 ms` | `−44% / −49%` |
+| p99.9 / 最坏帧 | `6.06 / 10.74 ms` | `3.13 / 4.78 ms` | 最坏帧落入 `165 Hz` 的 `6.06 ms` 预算 |
+| 单帧 > 2 ms 的帧数 | `680` | `129` | `−81%` |
+| 检出 / 追踪 / 150 ms 误差 | — | 与优化前**逐帧完全相同** | `0` 帧差异 |
+
+最重的 `042304` 录像上，总 CPU 时间也没有因并行而增加（user `6.24 → 5.45 s`）：精确微优化省下的计算量超过了推测评估的额外开销。复现方法见 [docs/TESTING.md](docs/TESTING.md) 第 4 节。
+
 ### 全量 12 段实测录像回归结果（`1440×1080 @ 47.49 Hz`，`150 ms` 超前预测）
 
 ![12 段实测录像：检出挽回比例与单帧延迟](docs/charts/video_regression.svg)
@@ -193,12 +211,14 @@ Ubuntu 22.04.5 LTS（Intel Core Ultra 9 275HX 单线程 Release `-O3 -march=nati
 
 ```text
 rm_vision_aim/
-├── CMakeLists.txt                       # Release 优化 (-O3 -march=native -Wl,--as-needed) 与 MVS 链接
+├── CMakeLists.txt                       # Release 优化 (-O3 -march=native -Wl,--as-needed)、可选 MVS、ctest
 ├── LICENSE                              # MIT 许可证
 ├── README.md · README.zh-CN.md          # 中英文工程说明与实测基准
 │
-├── include/autoaim/                     # 核心头文件 (config, detector, pose, tracker, mvs_camera, dashboard)
+├── include/autoaim/                     # 核心头文件 (config, detector, pose, tracker, pipeline, mvs_camera, dashboard)
 ├── src/                                 # 核心源码 + main.cpp (plate_test) + headless_main.cpp (plate_headless)
+│                                        #   pipeline.cpp：两个程序共用的单帧处理链（检测→PnP→救回→EKF）
+├── tests/autoaim_tests.cpp              # 单元测试（ctest），含并行兜底与串行逐位一致性校验
 ├── config/
 │   └── blue_plate4.yaml                 # 6 mm 镜头标定参数、蓝 #4 尺寸与单板 EKF 参数
 ├── model/
@@ -207,7 +227,10 @@ rm_vision_aim/
 │
 ├── scripts/
 │   ├── download_dataset.sh              # 从 Release v1.0.0 自动拉取并校验视频与标定集
-│   └── run_video_regression.sh          # 一键顺序回放全部 12 段录像
+│   ├── run_video_regression.sh          # 一键顺序回放全部 12 段录像（可导出逐帧 CSV）
+│   ├── regression_report.py             # 汇总 / 两次运行逐帧对比 / 对照冻结基准判定
+│   ├── regression_golden.csv            # 12 段录像冻结基准（检出率、追踪率、150 ms 误差）
+│   └── check_video_regression.sh        # ctest 录像回归闸门入口
 ├── docs/
 │   ├── REPRODUCE.md                     # 完整复现、标定流程与 165 Hz 调参指南
 │   ├── TESTING.md                       # 全套测试验收与基线对照表
@@ -224,7 +247,9 @@ rm_vision_aim/
 
 ## 构建、运行与 165 Hz 部署
 
-依赖环境：Ubuntu 22.04+、CMake ≥ 3.16、C++17、OpenCV 4（`plate_headless` 仅需 `core/imgproc/calib3d`；`plate_test` 额外需要 `imgcodecs/videoio/highgui`）及海康 MVS SDK。
+依赖环境：Ubuntu 22.04+、CMake ≥ 3.16、C++17、OpenCV 4（`plate_headless` 仅需 `core/imgproc/calib3d`；`plate_test` 额外需要 `imgcodecs/videoio/highgui`）及海康 MVS SDK（可选）。
+
+CMake 选项：`-DAUTOAIM_WITH_MVS=OFF` 不编译实时相机；`-DAUTOAIM_NATIVE_ARCH=OFF` 去掉 `-march=native`（在 A 机编译、拿到 CPU 不同的 B 机运行时必须关闭）；`-DAUTOAIM_BUILD_TESTS=OFF` 不编译测试。
 
 ```bash
 # Release 编译
@@ -261,6 +286,7 @@ ldd ./build/plate_headless
 - [`docs/REPRODUCE.md`](docs/REPRODUCE.md) — 环境搭建、相机内参、数据集恢复、函数看板视频重绘与 `165 Hz` 参数迁移详述。
 - [`docs/TESTING.md`](docs/TESTING.md) — 静态样图门槛、13 项合成基准、内存与 `ldd` 检查及 12 段录像完整基线表。
 - [`scripts/download_dataset.sh`](scripts/download_dataset.sh) 与 [`scripts/run_video_regression.sh`](scripts/run_video_regression.sh) — Release `v1.0.0` 资源自动下载校验及批量录像回归脚本。
+- [`scripts/regression_report.py`](scripts/regression_report.py) — 逐帧 CSV 汇总（含 p50/p95/p99 与每帧分类调用次数）、两次运行逐帧对比、对照 [`scripts/regression_golden.csv`](scripts/regression_golden.csv) 的回归闸门。
 
 ## 许可证
 

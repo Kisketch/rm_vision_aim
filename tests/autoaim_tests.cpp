@@ -1,0 +1,273 @@
+// Self-contained unit tests (no framework): `ctest` or ./build/autoaim_tests.
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "autoaim/config.hpp"
+#include "autoaim/detector.hpp"
+#include "autoaim/pipeline.hpp"
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                                         \
+    do {                                                                                    \
+        if (!(cond)) {                                                                      \
+            std::cerr << "    " << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond \
+                      << "\n";                                                              \
+            ++g_failures;                                                                   \
+        }                                                                                   \
+    } while (0)
+
+const std::string kRoot = AUTOAIM_ROOT;
+
+autoaim::Config loadConfig() {
+    autoaim::Config cfg = autoaim::Config::load(kRoot + "/config/blue_plate4.yaml");
+    cfg.detector.model_path = kRoot + "/model/mlp.onnx";
+    cfg.detector.label_path = kRoot + "/model/label.txt";
+    return cfg;
+}
+
+cv::Mat samplePlate() { return cv::imread(kRoot + "/data/images/plate4_blue_on.jpg"); }
+
+// Same synthetic scene construction as `plate_test --benchmark`.
+struct Scenes {
+    cv::Mat base_plate;
+    cv::Mat clean;
+
+    Scenes() {
+        cv::resize(samplePlate(), base_plate, cv::Size(240, 206), 0, 0, cv::INTER_AREA);
+        clean = cv::Mat(720, 960, CV_8UC3, cv::Scalar(15, 15, 20));
+        base_plate.copyTo(clean(cv::Rect(360, 257, base_plate.cols, base_plate.rows)));
+    }
+    cv::Mat warped(const std::array<cv::Point2f, 4>& dst) const {
+        cv::Mat out(720, 960, CV_8UC3, cv::Scalar(15, 15, 20));
+        const cv::Point2f src[4] = {{0.f, 0.f},
+                                    {static_cast<float>(base_plate.cols), 0.f},
+                                    {static_cast<float>(base_plate.cols),
+                                     static_cast<float>(base_plate.rows)},
+                                    {0.f, static_cast<float>(base_plate.rows)}};
+        cv::warpPerspective(base_plate, out, cv::getPerspectiveTransform(src, dst.data()),
+                            out.size(), cv::INTER_LINEAR, cv::BORDER_TRANSPARENT);
+        return out;
+    }
+    cv::Mat leftBarHidden() const {
+        cv::Mat m = clean.clone();
+        m(cv::Rect(360, 257, 42, base_plate.rows)) = cv::Scalar(15, 15, 20);
+        return m;
+    }
+    cv::Mat bothBarsHidden() const {
+        cv::Mat m = leftBarHidden();
+        m(cv::Rect(360 + base_plate.cols - 42, 257, 42, base_plate.rows)) = cv::Scalar(15, 15, 20);
+        return m;
+    }
+    cv::Mat occluded() const {
+        cv::Mat m = clean.clone();
+        m(cv::Rect(340, 230, 120, 260)) = cv::Scalar(15, 15, 20);
+        return m;
+    }
+    cv::Mat whiteWall() const {
+        cv::Mat m = clean.clone();
+        m(cv::Rect(250, 200, 325, 320)) = cv::Scalar(200, 200, 200);
+        return m;
+    }
+};
+
+bool sameDetections(const std::vector<autoaim::ArmorDetection>& a,
+                    const std::vector<autoaim::ArmorDetection>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].number != b[i].number || a[i].confidence != b[i].confidence ||
+            a[i].single_light != b[i].single_light || a[i].digit_only != b[i].digit_only ||
+            a[i].type != b[i].type)
+            return false;
+        for (int k = 0; k < 4; ++k)
+            if (a[i].corners[k] != b[i].corners[k]) return false;
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------ tests
+
+void testPositiveImage() {
+    autoaim::Config cfg = loadConfig();
+    autoaim::Pipeline pipe(cfg);
+    autoaim::FrameObservations obs;
+    pipe.process(samplePlate(), 0, 0.0, obs);
+    CHECK(obs.armors.size() == 1);
+    if (obs.armors.size() == 1) {
+        CHECK(obs.armors[0].det.number == "4");
+        CHECK(obs.armors[0].det.confidence > 0.999f);
+        CHECK(obs.armors[0].distance > 0.28 && obs.armors[0].distance < 0.31);
+    }
+}
+
+void testNegativeImage() {
+    autoaim::Config cfg = loadConfig();
+    autoaim::Detector det(cfg.detector);
+    const cv::Mat off = cv::imread(kRoot + "/data/images/plate4_off.jpg");
+    CHECK(!off.empty());
+    CHECK(det.detect(off).empty());
+    CHECK(det.detect(cv::Mat()).empty());                          // dropped frame
+    CHECK(det.detect(cv::Mat(4, 4, CV_32FC3, cv::Scalar(0))).empty());  // unsupported type
+}
+
+// The speculative parallel fallback search must return exactly what the sequential search
+// returns, on scenes that exercise every fallback tier.
+void testParallelFallbackMatchesSequential() {
+    const Scenes sc;
+    autoaim::Config cfg = loadConfig();
+    autoaim::DetectorConfig seq_cfg = cfg.detector, par_cfg = cfg.detector;
+    seq_cfg.fallback_threads = 1;
+    par_cfg.fallback_threads = 0;
+    autoaim::Detector seq(seq_cfg), par(par_cfg);
+    for (int i = 0; i < 3; ++i) {  // build the tracked digit template
+        CHECK(sameDetections(seq.detect(sc.clean), par.detect(sc.clean)));
+    }
+
+    struct Case {
+        const char* name;
+        cv::Mat img;
+        cv::Rect roi;
+        double prior;
+        bool tracking;
+        int expect;  // expected armor count, -1 = don't care
+        bool expect_fallback;
+    };
+    const Case cases[] = {
+        {"1L tracked", sc.leftBarHidden(), {}, -0.9, true, 1, true},
+        {"1L + 40% occluded", sc.occluded(), {}, -0.9, true, 1, true},
+        {"white wall negative", sc.whiteWall(), {}, -0.9, true, 0, false},
+        {"0L digit-only", sc.bothBarsHidden(), cv::Rect(300, 200, 360, 320), 0.0, true, 1, true},
+        {"75 deg pitch 2L+D", sc.warped({{{360.f, 332.f}, {600.f, 344.f}, {615.f, 400.f},
+                                          {345.f, 388.f}}}),
+         {}, 0.0, false, -1, false},
+        {"1L cold + yaw shear", sc.warped({{{455.f, 390.f}, {525.f, 430.f}, {525.f, 595.f},
+                                            {455.f, 605.f}}}),
+         {}, 0.0, false, -1, false},
+    };
+    for (const auto& c : cases) {
+        const auto a = seq.detect(c.img, c.roi, nullptr, c.prior, c.tracking, "4");
+        const auto b = par.detect(c.img, c.roi, nullptr, c.prior, c.tracking, "4");
+        if (!sameDetections(a, b)) std::cerr << "    mismatch in case: " << c.name << "\n";
+        CHECK(sameDetections(a, b));
+        if (c.expect >= 0) {
+            if (static_cast<int>(a.size()) != c.expect)
+                std::cerr << "    unexpected count in case " << c.name << ": " << a.size() << "\n";
+            CHECK(static_cast<int>(a.size()) == c.expect);
+        }
+        if (c.expect_fallback && !a.empty()) CHECK(a[0].single_light || a[0].digit_only);
+    }
+}
+
+// classifyOne() runs concurrently during the parallel fallback search.
+void testClassifierThreadSafety() {
+    autoaim::Config cfg = loadConfig();
+    autoaim::Detector det(cfg.detector);
+    const cv::Mat img = samplePlate();
+    auto dets = det.detect(img);
+    CHECK(dets.size() == 1);
+    if (dets.empty()) return;
+    autoaim::NumberClassifier clf(cfg.detector.model_path, cfg.detector.label_path, 0.5,
+                                  {"negative"});
+    autoaim::ArmorDetection ref = dets[0];
+    CHECK(clf.classifyOne(img, ref));
+    std::atomic<int> mismatches{0};
+    cv::parallel_for_(cv::Range(0, 256), [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) {
+            autoaim::ArmorDetection a = dets[0];
+            a.type = (i % 2) ? autoaim::ArmorType::LARGE : autoaim::ArmorType::SMALL;
+            if (!clf.classifyOne(img, a)) ++mismatches;
+            if (a.type == autoaim::ArmorType::SMALL &&
+                (a.number != ref.number || a.confidence != ref.confidence ||
+                 cv::countNonZero(a.number_img != ref.number_img) != 0))
+                ++mismatches;
+        }
+    });
+    CHECK(mismatches.load() == 0);
+    CHECK(clf.callCount() == 1 + 256);
+}
+
+void testPipelineTracksAndUsesRoi() {
+    const Scenes sc;
+    autoaim::Config cfg = loadConfig();
+    autoaim::Pipeline pipe(cfg);
+    autoaim::DetectorDebug dbg;
+    autoaim::FrameObservations obs;
+    bool used_roi = false;
+    for (int i = 0; i < 12; ++i) {
+        pipe.process(sc.clean, i, i / 47.5, obs, &dbg);
+        CHECK(obs.armors.size() == 1);
+        used_roi = used_roi || dbg.used_roi;
+    }
+    CHECK(pipe.tracker().state() == autoaim::TrackState::TRACKING);
+    CHECK(used_roi);
+    pipe.reset();
+    CHECK(pipe.tracker().state() == autoaim::TrackState::LOST);
+    CHECK(pipe.barBloomScale() == 1.0);
+}
+
+void testConfigUnknownKeysAndValidation() {
+    std::vector<std::string> unknown;
+    autoaim::Config::load(kRoot + "/config/blue_plate4.yaml", &unknown);
+    for (const auto& k : unknown) std::cerr << "    unexpected unknown key: " << k << "\n";
+    CHECK(unknown.empty());
+
+    const auto path = std::filesystem::temp_directory_path() / "autoaim_test_config.yaml";
+    {
+        std::ofstream f(path);
+        f << "%YAML:1.0\n---\ndetector:\n   min_light_lenght: 9.\n   fallback_threads: 2\n"
+             "tracker:\n   q_xyz: 0.3\nextras:\n   foo: 1\n";
+    }
+    autoaim::Config cfg = autoaim::Config::load(path.string(), &unknown);
+    std::filesystem::remove(path);
+    CHECK(cfg.detector.fallback_threads == 2);
+    CHECK(cfg.tracker.q_xyz == 0.3);
+    bool typo = false, section = false;
+    for (const auto& k : unknown) {
+        typo = typo || k == "detector.min_light_lenght";
+        section = section || k == "extras";
+    }
+    CHECK(typo);
+    CHECK(section);
+    CHECK(unknown.size() == 2);
+
+    autoaim::Config bad;
+    bad.detector.fallback_threads = -1;
+    CHECK(!bad.validate().empty());
+}
+
+}  // namespace
+
+int main() {
+    const std::pair<const char*, std::function<void()>> tests[] = {
+        {"positive image", testPositiveImage},
+        {"negative image / bad frames", testNegativeImage},
+        {"parallel fallback == sequential", testParallelFallbackMatchesSequential},
+        {"classifier thread safety", testClassifierThreadSafety},
+        {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
+        {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
+    };
+    int failed_tests = 0;
+    for (const auto& [name, fn] : tests) {
+        const int before = g_failures;
+        fn();
+        const bool ok = g_failures == before;
+        failed_tests += ok ? 0 : 1;
+        std::cout << (ok ? "[PASS] " : "[FAIL] ") << name << "\n";
+    }
+    std::cout << (failed_tests ? "FAILED: " : "OK: ") << failed_tests << " of "
+              << (sizeof(tests) / sizeof(tests[0])) << " tests failed\n";
+    return failed_tests ? 1 : 0;
+}

@@ -1,31 +1,56 @@
 #include "autoaim/config.hpp"
 
 #include <cmath>
+#include <iostream>
+#include <set>
 #include <stdexcept>
 
 namespace autoaim {
 namespace {
 
+// One top-level YAML section that remembers which keys the loader asked for, so that keys
+// nobody reads (typos such as "q_xzy") are reported instead of silently using the default.
+class Section {
+public:
+    Section(const cv::FileStorage& fs, const char* name) : name_(name), node_(fs[name]) {}
+    cv::FileNode operator[](const char* key) {
+        read_.insert(key);
+        return node_[key];
+    }
+    void collectUnknown(std::vector<std::string>& out) const {
+        if (!node_.isMap()) return;
+        for (const auto& child : node_) {
+            const std::string key = child.name();
+            if (!read_.count(key)) out.push_back(name_ + "." + key);
+        }
+    }
+
+private:
+    std::string name_;
+    cv::FileNode node_;
+    std::set<std::string> read_;
+};
+
 template <typename T>
-void get(const cv::FileNode& n, const char* key, T& v) {
+void get(Section& n, const char* key, T& v) {
     const cv::FileNode child = n[key];
     if (!child.empty()) child >> v;
 }
-void get(const cv::FileNode& n, const char* key, float& v) {
+void get(Section& n, const char* key, float& v) {
     const cv::FileNode child = n[key];
     if (!child.empty()) v = static_cast<float>(static_cast<double>(child));
 }
-void get(const cv::FileNode& n, const char* key, bool& v) {
+void get(Section& n, const char* key, bool& v) {
     const cv::FileNode child = n[key];
     if (!child.empty()) v = static_cast<int>(child) != 0;
 }
-void getStrings(const cv::FileNode& n, const char* key, std::vector<std::string>& v) {
+void getStrings(Section& n, const char* key, std::vector<std::string>& v) {
     const cv::FileNode child = n[key];
     if (child.empty()) return;
     v.clear();
     for (const auto& item : child) v.push_back(static_cast<std::string>(item));
 }
-void getDoubles(const cv::FileNode& n, const char* key, std::vector<double>& v) {
+void getDoubles(Section& n, const char* key, std::vector<double>& v) {
     const cv::FileNode child = n[key];
     if (child.empty()) return;
     v.clear();
@@ -35,11 +60,20 @@ void getDoubles(const cv::FileNode& n, const char* key, std::vector<double>& v) 
 }  // namespace
 
 Config Config::load(const std::string& path) {
+    std::vector<std::string> unknown;
+    Config c = load(path, &unknown);
+    for (const auto& k : unknown)
+        std::cerr << "[CONFIG] warning: unknown key '" << k << "' in " << path
+                  << " is ignored (typo?)\n";
+    return c;
+}
+
+Config Config::load(const std::string& path, std::vector<std::string>* unknown_keys) {
     Config c;
     cv::FileStorage fs(path, cv::FileStorage::READ);
     if (!fs.isOpened()) throw std::runtime_error("cannot open config: " + path);
 
-    const auto cam = fs["camera"];
+    Section cam(fs, "camera");
     get(cam, "fx", c.camera.fx);
     get(cam, "fy", c.camera.fy);
     get(cam, "cx", c.camera.cx);
@@ -51,7 +85,7 @@ Config Config::load(const std::string& path) {
     get(cam, "balance_white_auto", c.camera.balance_white_auto);
     get(cam, "frame_rate", c.camera.frame_rate);
 
-    const auto d = fs["detector"];
+    Section d(fs, "detector");
     std::string color = "blue";
     get(d, "enemy_color", color);
     c.detector.enemy_color = (color == "red") ? Color::RED : Color::BLUE;
@@ -111,8 +145,9 @@ Config Config::load(const std::string& path) {
     get(d, "digit_only_enable", c.detector.digit_only_enable);
     get(d, "digit_only_min_conf", c.detector.digit_only_min_conf);
     get(d, "digit_only_max_streak", c.detector.digit_only_max_streak);
+    get(d, "fallback_threads", c.detector.fallback_threads);
 
-    const auto p = fs["pose"];
+    Section p(fs, "pose");
     get(p, "max_reproj_error_px", c.pose.max_reproj_error_px);
     get(p, "optimize_yaw", c.pose.optimize_yaw);
     get(p, "armor_pitch_deg", c.pose.armor_pitch_deg);
@@ -125,7 +160,7 @@ Config Config::load(const std::string& path) {
     get(p, "yaw_prior_weight", c.pose.yaw_prior_weight);
     get(p, "clipped_bar_depth_guard", c.pose.clipped_bar_depth_guard);
 
-    const auto t = fs["tracker"];
+    Section t(fs, "tracker");
     get(t, "armors_num", c.tracker.armors_num);
     get(t, "max_match_distance", c.tracker.max_match_distance);
     get(t, "max_match_yaw_diff", c.tracker.max_match_yaw_diff);
@@ -163,6 +198,19 @@ Config Config::load(const std::string& path) {
     get(t, "manoeuvre_accel_deadzone", c.tracker.manoeuvre_accel_deadzone);
     get(t, "manoeuvre_max_tau_inv", c.tracker.manoeuvre_max_tau_inv);
     get(t, "q_quad_cap", c.tracker.q_quad_cap);
+
+    if (unknown_keys) {
+        unknown_keys->clear();
+        const cv::FileNode root = fs.root();
+        if (root.isMap()) {
+            for (const auto& section : root) {
+                const std::string name = section.name();
+                if (name != "camera" && name != "detector" && name != "pose" && name != "tracker")
+                    unknown_keys->push_back(name);
+            }
+        }
+        for (const Section* sec : {&cam, &d, &p, &t}) sec->collectUnknown(*unknown_keys);
+    }
 
     const auto problems = c.validate();
     if (!problems.empty()) {
@@ -211,6 +259,8 @@ std::vector<std::string> Config::validate() const {
          "detector.digit_fit_min_conf and digit_only_min_conf must be in [0, 1]");
     need(detector.digit_only_max_streak >= 0 && detector.digit_only_max_streak <= 120,
          "detector.digit_only_max_streak must be in [0, 120]");
+    need(detector.fallback_threads >= 0 && detector.fallback_threads <= 64,
+         "detector.fallback_threads must be in [0, 64] (0 = auto)");
     need(detector.saturated_core_gray >= 0.0 && detector.saturated_core_gray <= 255.0,
          "detector.saturated_core_gray must be in [0, 255]");
     need(detector.roi_scale_w >= 1.0f && detector.roi_scale_h >= 1.0f,

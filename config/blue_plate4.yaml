@@ -58,6 +58,7 @@ detector:
    digit_only_enable: 1
    digit_only_min_conf: 0.90
    digit_only_max_streak: 15
+   fallback_threads: 0      # parallel fallback search batch: 0 = auto (OpenCV threads), 1 = sequential
    saturated_core_merge: 1
    saturated_core_gray: 220.
    roi_enable: 1

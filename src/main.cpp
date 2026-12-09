@@ -5,6 +5,7 @@
 #include <opencv2/videoio.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -13,6 +14,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -26,6 +28,7 @@
 #include "autoaim/dashboard.hpp"
 #include "autoaim/detector.hpp"
 #include "autoaim/mvs_camera.hpp"
+#include "autoaim/pipeline.hpp"
 #include "autoaim/pose.hpp"
 #include "autoaim/tracker.hpp"
 
@@ -104,7 +107,7 @@ public:
         if (worker_.joinable()) worker_.join();
         writer_.release();
         running_ = false;
-        std::cout << "[REC] Saved " << path_ << " (" << written_ << " frames, dropped=" << dropped_
+        std::cout << "[REC] Saved " << path_ << " (" << written_.load() << " frames, dropped=" << dropped_.load()
                   << ")\n";
     }
 
@@ -135,10 +138,12 @@ private:
     std::condition_variable cv_;
     std::deque<cv::Mat> queue_;
     std::thread worker_;
-    bool running_ = false;
+    // running_/written_/dropped_ are read by the capture thread while the writer thread
+    // updates them; stopping_ is only touched under mu_.
+    std::atomic<bool> running_{false};
     bool stopping_ = false;
-    std::size_t written_ = 0;
-    std::size_t dropped_ = 0;
+    std::atomic<std::size_t> written_{0};
+    std::atomic<std::size_t> dropped_{0};
 };
 
 struct PredRecord {
@@ -339,82 +344,21 @@ void drawOverlay(cv::Mat& vis, const autoaim::DetectorDebug& dbg,
     }
 }
 
-struct StepTiming {
-    double det_ms = 0.0;
-    double pnp_ms = 0.0;
-    double ekf_ms = 0.0;
-    double total_ms() const { return det_ms + pnp_ms + ekf_ms; }
-};
-
-StepTiming processFrame(const cv::Mat& frame, int frame_idx, double stamp, bool use_roi,
-                        const autoaim::Config& cfg, autoaim::Detector& detector,
-                        const autoaim::CameraModel& camera, const autoaim::PoseSolver& pose,
-                        autoaim::RobotTracker& tracker, PredErrorStats& err_stats,
-                        double& bar_bloom_scale, autoaim::DetectorDebug& dbg,
-                        autoaim::FrameObservations& obs) {
+// One frame through the shared pipeline, plus the 150 ms prediction-error bookkeeping that
+// only the evaluation tool needs.
+autoaim::FrameTiming processFrame(autoaim::Pipeline& pipe, const cv::Mat& frame, int frame_idx,
+                                  double stamp, PredErrorStats& err_stats,
+                                  autoaim::DetectorDebug& dbg, autoaim::FrameObservations& obs) {
     err_stats.beginFrame();
-    const cv::Rect roi_hint =
-        use_roi ? tracker.predictRoi(stamp, frame.size(), detector.config(), pose) : cv::Rect();
-    const auto prior_yaw = tracker.predictYawPrior(stamp);
-
-    const auto t0 = Clock::now();
-    auto dets = detector.detect(frame, roi_hint, &dbg, prior_yaw, tracker.active(), tracker.label());
-    const auto t1 = Clock::now();
-    auto solved = pose.solveAll(dets, prior_yaw, bar_bloom_scale);
-    if (cfg.tracker.tracking_geom_rescue && tracker.state() == autoaim::TrackState::TRACKING &&
-        solved.empty() && !dbg.rejected.empty() && prior_yaw.has_value()) {
-        const auto xp_now = tracker.predict(stamp);
-        const cv::Vec3d pred_pos = tracker.armorPosition(xp_now, tracker.bestArmorIndex(xp_now));
-        for (const auto& r : dbg.rejected) {
-            autoaim::ArmorDetection cand = r.det;
-            cand.number = tracker.label();
-            cand.type = tracker.armor_type;
-            cand.confidence = std::max(r.confidence, 0.50f);
-            autoaim::ArmorObservation cand_obs;
-            if (pose.solve(cand, cand_obs, prior_yaw, bar_bloom_scale)) {
-                const double dp = cv::norm(cand_obs.position - pred_pos);
-                const double dy = std::abs(autoaim::wrapAngle(cand_obs.yaw - *prior_yaw));
-                if (dp < 0.18 && dy < 0.7) {
-                    solved.push_back(std::move(cand_obs));
-                    break;
-                }
-            }
-        }
-    }
-    for (const auto& ao : solved) {
-        if (!ao.det.single_light && !ao.det.digit_only) {
-            const double min_h = std::max(
-                4.0, static_cast<double>(std::min(ao.det.left.length, ao.det.right.length)));
-            const double max_h = std::max(
-                4.0, static_cast<double>(std::max(ao.det.left.length, ao.det.right.length)));
-            const double los = std::atan2(ao.position[1], ao.position[0]);
-            if ((min_h / max_h) > 0.85 &&
-                std::abs(autoaim::wrapAngle(ao.yaw - los)) < 35.0 * autoaim::kPi / 180.0) {
-                const auto g = pose.geometryFor(ao.det.type);
-                const double ideal_d =
-                    camera.fy() * g.light_height * std::cos(pose.armorPitchRad()) / max_h;
-                if (ideal_d > 0.1) {
-                    const double ratio = std::clamp(ao.distance / ideal_d, 0.75, 1.35);
-                    bar_bloom_scale = 0.80 * bar_bloom_scale + 0.20 * ratio;
-                }
-                break;
-            }
-        }
-    }
-    const auto t2 = Clock::now();
-    obs = autoaim::FrameObservations{frame_idx, stamp, std::move(solved)};
-
+    const autoaim::FrameTiming tm = pipe.process(frame, frame_idx, stamp, obs, &dbg);
     if (!obs.armors.empty()) {
         const autoaim::ArmorObservation* best_obs = &obs.armors[0];
         for (const auto& ao : obs.armors) {
             if (ao.image_center_dist < best_obs->image_center_dist) best_obs = &ao;
         }
-        err_stats.match(stamp, best_obs->position, camera.project(best_obs->position));
+        err_stats.match(stamp, best_obs->position, pipe.camera().project(best_obs->position));
     }
-
-    tracker.update(obs);
-    const auto t3 = Clock::now();
-    return {elapsedMs(t0, t1), elapsedMs(t1, t2), elapsedMs(t2, t3)};
+    return tm;
 }
 
 enum class Scenario { STATIONARY, CONST_VEL, SHARP_REVERSAL, SINE_WEAVE, SPIN_4PLATE };
@@ -886,6 +830,7 @@ int main(int argc, char** argv) {
     std::string image_path;
     std::string video_path;
     std::string record_path;
+    std::string dump_path;
     double predict_ms = 150.0;
     double display_scale = 0.75;
     int max_frames = 0;
@@ -899,6 +844,7 @@ int main(int argc, char** argv) {
         else if (k == "--image" && i + 1 < argc) image_path = argv[++i];
         else if (k == "--video" && i + 1 < argc) video_path = argv[++i];
         else if (k == "--record" && i + 1 < argc) record_path = argv[++i];
+        else if (k == "--dump" && i + 1 < argc) dump_path = argv[++i];
         else if (k == "--predict-ms" && i + 1 < argc) predict_ms = std::atof(argv[++i]);
         else if (k == "--display-scale" && i + 1 < argc) display_scale = std::atof(argv[++i]);
         else if (k == "--max-frames" && i + 1 < argc) max_frames = std::atoi(argv[++i]);
@@ -908,7 +854,7 @@ int main(int argc, char** argv) {
         else if (k == "-h" || k == "--help") {
             std::cout << "Usage: " << argv[0]
                       << " [--config <yaml>] [--image <path>] [--video <path>] [--record <path>]"
-                         " [--predict-ms 150] [--display-scale 0.75] [--max-frames N] [--no-gui]"
+                         " [--dump <per-frame.csv>] [--predict-ms 150] [--display-scale 0.75] [--max-frames N] [--no-gui]"
                          " [--dashboard] [--benchmark]\n";
             return 0;
         }
@@ -923,10 +869,11 @@ int main(int argc, char** argv) {
     const double predict_sec = predict_ms * 1e-3;
     if (benchmark) return runBenchmark(cfg, predict_sec);
 
-    autoaim::Detector detector(cfg.detector);
-    autoaim::CameraModel camera(cfg.camera);
-    autoaim::PoseSolver pose(camera, cfg.pose);
-    autoaim::RobotTracker tracker(cfg.tracker, camera);
+    autoaim::Pipeline pipe(cfg);
+    autoaim::Detector& detector = pipe.detector();
+    const autoaim::CameraModel& camera = pipe.camera();
+    const autoaim::PoseSolver& pose = pipe.pose();
+    autoaim::RobotTracker& tracker = pipe.tracker();
 
     if (!image_path.empty()) {
         cv::Mat img = cv::imread(image_path);
@@ -990,7 +937,6 @@ int main(int argc, char** argv) {
         bool show_mask = false;
         bool paused = false;
         double thr = detector.config().channel_diff_threshold;
-        double bar_bloom_scale = 1.0;
         PredErrorStats err_stats;
 
         int total = 0, detected = 0, det_2l = 0, det_1l = 0, det_0l = 0, tracking_cnt = 0;
@@ -1004,17 +950,35 @@ int main(int argc, char** argv) {
         cv::VideoWriter demo_writer;
         int saved_frames = 0;
         cv::Mat frame, vis;
+        std::ofstream dump;
+        if (!dump_path.empty()) {
+            dump.open(dump_path);
+            if (!dump) {
+                std::cerr << "Failed to open dump file: " << dump_path << "\n";
+                return 1;
+            }
+            dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,reproj,state,"
+                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z\n";
+        }
+        std::vector<double> algo_hist;
+        std::vector<int> cls_hist;
+        if (total_video_frames > 0) {
+            algo_hist.reserve(static_cast<std::size_t>(total_video_frames));
+            cls_hist.reserve(static_cast<std::size_t>(total_video_frames));
+        }
         while (cap.read(frame)) {
             if (frame.empty()) break;
             const double stamp = total * dt;
             autoaim::DetectorDebug dbg;
             dbg.want_mask = show_mask;
             autoaim::FrameObservations obs;
-            const StepTiming tm = processFrame(frame, total, stamp, use_roi, cfg, detector, camera,
-                                               pose, tracker, err_stats, bar_bloom_scale, dbg, obs);
+            pipe.setUseRoi(use_roi);
+            const autoaim::FrameTiming tm = processFrame(pipe, frame, total, stamp, err_stats, dbg, obs);
             const double algo_ms = tm.total_ms();
             sum_algo_ms += algo_ms;
             max_algo_ms = std::max(max_algo_ms, algo_ms);
+            algo_hist.push_back(algo_ms);
+            cls_hist.push_back(dbg.classify_calls);
             if (!obs.armors.empty()) {
                 ++detected;
                 if (obs.armors[0].det.digit_only) ++det_0l;
@@ -1024,12 +988,38 @@ int main(int argc, char** argv) {
                 max_d = std::max(max_d, obs.armors[0].distance);
             }
             if (tracker.state() == autoaim::TrackState::TRACKING) ++tracking_cnt;
+            bool has_pred = false;
+            cv::Vec3d pred_pp;
             if (tracker.active()) {
                 const auto xp = tracker.predict(tracker.stamp() + predict_sec);
-                const cv::Vec3d pp = tracker.armorPosition(xp, tracker.bestArmorIndex(xp));
-                if (camera.inFront(pp)) {
-                    err_stats.record(stamp + predict_sec, pp, camera.project(pp));
+                pred_pp = tracker.armorPosition(xp, tracker.bestArmorIndex(xp));
+                if (camera.inFront(pred_pp)) {
+                    has_pred = true;
+                    err_stats.record(stamp + predict_sec, pred_pp, camera.project(pred_pp));
                 }
+            }
+            if (dump.is_open()) {
+                dump << total << ',' << std::setprecision(9) << stamp << ',' << (dbg.used_roi ? "ROI" : "FULL") << ',' << dbg.lights.size()
+                     << ',' << dbg.pairs_before_classify << ',' << obs.armors.size() << ',';
+                if (!obs.armors.empty()) {
+                    const auto& a = obs.armors[0];
+                    dump << (a.det.digit_only ? "0L" : (a.det.single_light ? "1L" : "2L")) << ','
+                         << a.det.number << ',' << std::setprecision(6) << a.det.confidence << ','
+                         << a.position[0] << ',' << a.position[1] << ',' << a.position[2] << ','
+                         << a.distance << ',' << a.yaw << ',' << a.reproj_error << ',';
+                } else {
+                    dump << "-,,,,,,,,,";
+                }
+                dump << autoaim::toString(tracker.state()) << ',' << std::setprecision(4)
+                     << tm.det_ms << ',' << tm.pnp_ms << ',' << tm.ekf_ms << ',' << algo_ms << ','
+                     << dbg.classify_calls << ',';
+                if (has_pred) {
+                    dump << std::setprecision(6) << pred_pp[0] << ',' << pred_pp[1] << ','
+                         << pred_pp[2];
+                } else {
+                    dump << ",,";
+                }
+                dump << '\n';
             }
             if (no_gui || (total % 25 == 0) || !obs.armors.empty()) {
                 std::cout << "[V" << total << "] lights=" << dbg.lights.size()
@@ -1186,17 +1176,44 @@ int main(int argc, char** argv) {
                   << "ms, max=" << max_algo_ms << "ms\n"
                   << "  PredErr:  " << err_stats.totalRmseCm() << "cm / "
                   << err_stats.totalRmsePx() << "px (samples=" << err_stats.total_samples << ")\n";
+        if (!algo_hist.empty()) {
+            std::vector<double> sorted = algo_hist;
+            std::sort(sorted.begin(), sorted.end());
+            const auto pct = [&sorted](double q) {
+                const std::size_t idx = std::min(
+                    sorted.size() - 1, static_cast<std::size_t>(q * static_cast<double>(sorted.size())));
+                return sorted[idx];
+            };
+            const auto slow = std::count_if(sorted.begin(), sorted.end(),
+                                            [](double v) { return v > 2.0; });
+            long cls_sum = 0;
+            int cls_max = 0;
+            for (int c : cls_hist) {
+                cls_sum += c;
+                cls_max = std::max(cls_max, c);
+            }
+            std::cout << "  Algo pct: p50=" << pct(0.50) << "ms, p95=" << pct(0.95)
+                      << "ms, p99=" << pct(0.99) << "ms (frames>2ms=" << slow << ")\n"
+                      << "  Classify: avg=" << (static_cast<double>(cls_sum) / cls_hist.size())
+                      << " calls/frame, max=" << cls_max << "\n";
+        }
         return 0;
     }
 
-    autoaim::MvsCamera cam(cfg.camera);
+    std::unique_ptr<autoaim::MvsCamera> cam_ptr;
+    try {
+        cam_ptr = std::make_unique<autoaim::MvsCamera>(cfg.camera);
+    } catch (const std::exception& e) {
+        std::cerr << "[CAMERA] " << e.what() << "\n";
+        return 1;
+    }
+    autoaim::MvsCamera& cam = *cam_ptr;
     cv::Mat frame, vis;
     double stamp = 0.0, thr = detector.config().channel_diff_threshold, fps_ema = 0.0;
     bool show_mask = false;
     bool use_roi = detector.config().roi_enable;
     int count = 0;
     auto t_last = Clock::now();
-    double bar_bloom_scale = 1.0;
     PredErrorStats err_stats;
     AsyncVideoRecorder recorder;
 
@@ -1209,8 +1226,8 @@ int main(int argc, char** argv) {
         autoaim::DetectorDebug dbg;
         dbg.want_mask = show_mask;
         autoaim::FrameObservations obs;
-        const StepTiming tm = processFrame(frame, count, stamp, use_roi, cfg, detector, camera,
-                                           pose, tracker, err_stats, bar_bloom_scale, dbg, obs);
+        pipe.setUseRoi(use_roi);
+        const autoaim::FrameTiming tm = processFrame(pipe, frame, count, stamp, err_stats, dbg, obs);
         const double det_ms = tm.det_ms;
         const double pnp_ms = tm.pnp_ms;
         const double ekf_ms = tm.ekf_ms;
@@ -1331,8 +1348,7 @@ int main(int argc, char** argv) {
                     std::cout << "[SNAP] Saved " << snap_path << "\n";
                 }
             } else if (key == 'r') {
-                tracker.reset();
-                bar_bloom_scale = 1.0;
+                pipe.reset();
                 err_stats.pending.clear();
                 err_stats.history.clear();
             }

@@ -11,13 +11,13 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
 
 #include "autoaim/config.hpp"
 #include "autoaim/detector.hpp"
 #include "autoaim/mvs_camera.hpp"
-#include "autoaim/pose.hpp"
-#include "autoaim/tracker.hpp"
+#include "autoaim/pipeline.hpp"
 
 namespace {
 
@@ -40,31 +40,7 @@ void printMemStatus() {
     }
 }
 
-void updateBloomScale(const autoaim::CameraModel& camera, const autoaim::PoseSolver& pose,
-                      const std::vector<autoaim::ArmorObservation>& solved, double& scale) {
-    for (const auto& ao : solved) {
-        if (ao.det.single_light || ao.det.digit_only) continue;
-        const double min_h =
-            std::max(4.0, static_cast<double>(std::min(ao.det.left.length, ao.det.right.length)));
-        const double max_h =
-            std::max(4.0, static_cast<double>(std::max(ao.det.left.length, ao.det.right.length)));
-        const double los = std::atan2(ao.position[1], ao.position[0]);
-        if ((min_h / max_h) > 0.85 &&
-            std::abs(autoaim::wrapAngle(ao.yaw - los)) < 35.0 * autoaim::kPi / 180.0) {
-            const auto g = pose.geometryFor(ao.det.type);
-            const double ideal_d =
-                camera.fy() * g.light_height * std::cos(pose.armorPitchRad()) / max_h;
-            if (ideal_d > 0.1) {
-                scale = 0.80 * scale + 0.20 * std::clamp(ao.distance / ideal_d, 0.75, 1.35);
-            }
-            break;
-        }
-    }
-}
-
-int runSelfTest(const autoaim::Config& cfg, autoaim::Detector& detector,
-                const autoaim::CameraModel& camera, const autoaim::PoseSolver& pose,
-                autoaim::RobotTracker& tracker, double predict_sec) {
+int runSelfTest(autoaim::Pipeline& pipe) {
     cv::Mat empty_frame(1080, 1440, CV_8UC3, cv::Scalar(15, 15, 20));
     cv::Mat plate_frame = empty_frame.clone();
     // Synthetic blue #4 small armor plate (~1.0 m at 6mm 1440x1080).
@@ -80,29 +56,18 @@ int runSelfTest(const autoaim::Config& cfg, autoaim::Detector& detector,
     int empty_fp = 0;
     for (int i = 0; i < kIters; ++i) {
         const auto t0 = Clock::now();
-        auto d = detector.detect(empty_frame);
+        auto d = pipe.detector().detect(empty_frame);
         empty_ms += elapsedMs(t0, Clock::now());
         if (!d.empty()) ++empty_fp;
     }
 
-    double bloom = 1.0, active_ms = 0.0;
+    double active_ms = 0.0;
     int detected = 0;
     for (int i = 0; i < kIters; ++i) {
         const double stamp = i * (1.0 / 47.5);
-        const cv::Rect roi =
-            cfg.detector.roi_enable
-                ? tracker.predictRoi(stamp, plate_frame.size(), detector.config(), pose)
-                : cv::Rect();
-        const auto pyaw = tracker.predictYawPrior(stamp);
-        const auto t0 = Clock::now();
-        auto d = detector.detect(plate_frame, roi, nullptr, pyaw, tracker.active(),
-                                 tracker.label());
-        auto solved = pose.solveAll(d, pyaw, bloom);
-        updateBloomScale(camera, pose, solved, bloom);
-        if (!solved.empty()) ++detected;
-        tracker.update({i, stamp, std::move(solved)});
-        active_ms += elapsedMs(t0, Clock::now());
-        (void)predict_sec;
+        autoaim::FrameObservations obs;
+        active_ms += pipe.process(plate_frame, i, stamp, obs).total_ms();
+        if (!obs.armors.empty()) ++detected;
     }
 
     std::cout << std::fixed << std::setprecision(3)
@@ -139,31 +104,27 @@ int main(int argc, char** argv) {
     if (cfg.detector.label_path.empty())
         cfg.detector.label_path = std::string(AUTOAIM_ROOT) + "/model/label.txt";
 
-    autoaim::Detector detector(cfg.detector);
-    autoaim::CameraModel camera(cfg.camera);
-    autoaim::PoseSolver pose(camera, cfg.pose);
-    autoaim::RobotTracker tracker(cfg.tracker, camera);
+    autoaim::Pipeline pipe(cfg);
+    const autoaim::RobotTracker& tracker = pipe.tracker();
     const double predict_sec = predict_ms * 1e-3;
 
-    if (self_test) return runSelfTest(cfg, detector, camera, pose, tracker, predict_sec);
+    if (self_test) return runSelfTest(pipe);
 
-    autoaim::MvsCamera cam(cfg.camera);
+    std::unique_ptr<autoaim::MvsCamera> cam_ptr;
+    try {
+        cam_ptr = std::make_unique<autoaim::MvsCamera>(cfg.camera);
+    } catch (const std::exception& e) {
+        std::cerr << "[CAMERA] " << e.what() << "\n";
+        return 1;
+    }
+    autoaim::MvsCamera& cam = *cam_ptr;
     cv::Mat frame;
-    double stamp = 0.0, bloom = 1.0;
+    double stamp = 0.0;
     int count = 0;
     while (!g_stop && cam.grab(frame, stamp)) {
-        const cv::Rect roi =
-            cfg.detector.roi_enable
-                ? tracker.predictRoi(stamp, frame.size(), detector.config(), pose)
-                : cv::Rect();
-        const auto pyaw = tracker.predictYawPrior(stamp);
-        const auto t0 = Clock::now();
-        auto dets = detector.detect(frame, roi, nullptr, pyaw, tracker.active(), tracker.label());
-        auto solved = pose.solveAll(dets, pyaw, bloom);
-        updateBloomScale(camera, pose, solved, bloom);
-        const bool has_armors = !solved.empty();
-        tracker.update({count, stamp, std::move(solved)});
-        const double algo_ms = elapsedMs(t0, Clock::now());
+        autoaim::FrameObservations obs;
+        const double algo_ms = pipe.process(frame, count, stamp, obs).total_ms();
+        const bool has_armors = !obs.armors.empty();
 
         if ((count % 48 == 0) || has_armors) {
             const double lead =

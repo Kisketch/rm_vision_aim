@@ -35,7 +35,6 @@ private:
 };
 
 cv::Matx33d armorRotation(double yaw, double pitch);
-std::array<cv::Vec3d, 4> armorCorners(const cv::Vec3d& center, double yaw, double pitch, ArmorType type);
 
 class PoseSolver {
 public:

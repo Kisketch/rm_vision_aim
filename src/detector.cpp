@@ -16,6 +16,63 @@ float longAxisTiltDeg(const cv::Point2f& top, const cv::Point2f& bottom) {
                               180.0 / kPi);
 }
 
+// Same physical light bar found by two findLights() passes (ROI vs full frame). Every field
+// a fallback hypothesis reads (rect for corner refinement, endpoints, length, width, colour)
+// must agree; the tolerance only absorbs float rounding of the ROI offset.
+bool sameLight(const Light& a, const Light& b) {
+    constexpr float kTol = 1e-3f;
+    const auto near = [](float x, float y) { return std::abs(x - y) <= kTol; };
+    const auto nearPt = [&near](const cv::Point2f& p, const cv::Point2f& q) {
+        return near(p.x, q.x) && near(p.y, q.y);
+    };
+    return a.color == b.color && nearPt(a.top, b.top) && nearPt(a.bottom, b.bottom) &&
+           nearPt(a.center, b.center) && near(a.length, b.length) && near(a.width, b.width) &&
+           nearPt(a.rect.center, b.rect.center) && near(a.rect.size.width, b.rect.size.width) &&
+           near(a.rect.size.height, b.rect.size.height) && near(a.rect.angle, b.rect.angle);
+}
+
+// Labels a fallback (digit-fit / single-bar) hypothesis must never lock onto.
+bool isRejectedLabel(const std::string& num, const std::vector<std::string>& ignore_classes) {
+    for (const auto& ig : ignore_classes)
+        if (num == ig) return true;
+    return num == "negative" || num == "1" || num == "base" || num == "unknown";
+}
+
+// Which side of the visible bar to try the missing half of the plate on first, from the yaw
+// prior: +1 = right first, -1 = left first, 0 = no prior / near head-on (left first).
+int preferredSide(std::optional<double> prior_yaw) {
+    if (!prior_yaw.has_value()) return 0;
+    const double ydeg = wrapAngle(*prior_yaw) * 180.0 / kPi;
+    if (ydeg > 8.0) return +1;
+    if (ydeg < -8.0) return -1;
+    return 0;
+}
+
+// Evaluate independent hypotheses [0, n) speculatively, `chunk` at a time in parallel, then
+// commit them strictly in index order; commit(i) returning false stops the search. Every
+// decision (best-so-far, early exits) happens in commit(), so the outcome is identical to the
+// plain sequential loop -- chunk == 1 *is* that loop. Larger chunks trade some wasted
+// evaluations after an early exit for much lower latency on frames that search everything.
+template <class Eval, class Commit>
+void speculateInOrder(std::size_t n, std::size_t chunk, const Eval& eval, const Commit& commit) {
+    chunk = std::max<std::size_t>(1, chunk);
+    for (std::size_t i0 = 0; i0 < n; i0 += chunk) {
+        const std::size_t i1 = std::min(n, i0 + chunk);
+        if (i1 - i0 > 1) {
+            cv::parallel_for_(
+                cv::Range(static_cast<int>(i0), static_cast<int>(i1)),
+                [&eval](const cv::Range& r) {
+                    for (int i = r.start; i < r.end; ++i) eval(static_cast<std::size_t>(i));
+                },
+                static_cast<double>(i1 - i0));
+        } else {
+            eval(i0);
+        }
+        for (std::size_t i = i0; i < i1; ++i)
+            if (!commit(i)) return;
+    }
+}
+
 // Evaluate masked Dice overlap + outside leakage for partially occluded/clipped digits.
 double evalPartialTemplate(const cv::Mat& cand_bin, const cv::Mat& tmpl_bin, const cv::Mat& tmpl_dil,
                            const std::array<cv::Point2f, 4>& corners, cv::Size frame_sz, int side,
@@ -209,12 +266,6 @@ bool evalDigitQuad(const cv::Mat& img, NumberClassifier& classifier, const cv::R
     float best_conf = -1.f;
     bool found = false;
 
-    const auto isIgnored = [&](const std::string& num) {
-        for (const auto& ig : ignore_classes)
-            if (num == ig) return true;
-        return num == "negative" || num == "1" || num == "base" || num == "unknown";
-    };
-
     const auto tryQuad = [&](const cv::Point2f& lc, const cv::Point2f& rc, float hh) {
         if (rc.x - lc.x < 12.f || hh < 2.f) return;
         if (lc.x < -0.35f * (rc.x - lc.x) || rc.x > img.cols + 0.35f * (rc.x - lc.x)) return;
@@ -238,7 +289,7 @@ bool evalDigitQuad(const cv::Mat& img, NumberClassifier& classifier, const cv::R
         }
         if (!classifier.classifyOne(img, ad, 12)) return;
         const int nz = cv::countNonZero(ad.number_img);
-        if (nz < 65 || nz > 460 || isIgnored(ad.number)) return;
+        if (nz < 65 || nz > 460 || isRejectedLabel(ad.number, ignore_classes)) return;
         if (!is_tracking && (ad.number == "guard" || ad.number == "outpost")) return;
         if (is_tracking && !target_label.empty() && ad.number != target_label) return;
         if (ad.confidence >= min_conf && ad.confidence > best_conf) {
@@ -482,8 +533,7 @@ bool parseNodeProto(const uint8_t* data, std::size_t start, std::size_t end, Onn
 bool TinyOnnxMlp::load(const std::string& onnx_path) {
     layers_.clear();
     w0_col_.clear();
-    h0_.clear();
-    h1_.clear();
+    max_dim_ = 0;
     if (onnx_path.empty()) return false;
 
     std::ifstream in(onnx_path, std::ios::binary | std::ios::ate);
@@ -607,8 +657,7 @@ bool TinyOnnxMlp::load(const std::string& onnx_path) {
     }
     layers_[0].w.clear();
     layers_[0].w.shrink_to_fit();
-    h0_.resize(static_cast<std::size_t>(max_dim));
-    h1_.resize(static_cast<std::size_t>(max_dim));
+    max_dim_ = max_dim;
     return true;
 }
 
@@ -616,8 +665,13 @@ bool TinyOnnxMlp::forward(const cv::Mat& u8_28x28, int& best_idx, float& best_co
     if (!ok() || u8_28x28.rows != 28 || u8_28x28.cols != 28 || u8_28x28.type() != CV_8UC1) {
         return false;
     }
+    thread_local std::vector<float> h0, h1;
+    if (static_cast<int>(h0.size()) < max_dim_) {
+        h0.resize(static_cast<std::size_t>(max_dim_));
+        h1.resize(static_cast<std::size_t>(max_dim_));
+    }
     const int out0 = layers_[0].out_dim;
-    float* dst0 = h0_.data();
+    float* dst0 = h0.data();
     std::copy(layers_[0].b.begin(), layers_[0].b.end(), dst0);
     for (int y = 0; y < 28; ++y) {
         const uchar* p = u8_28x28.ptr<uchar>(y);
@@ -638,8 +692,8 @@ bool TinyOnnxMlp::forward(const cv::Mat& u8_28x28, int& best_idx, float& best_co
             if (dst0[o] < 0.f) dst0[o] = 0.f;
     }
 
-    float* cur = h0_.data();
-    float* nxt = h1_.data();
+    float* cur = h0.data();
+    float* nxt = h1.data();
     for (std::size_t li = 1; li < layers_.size(); ++li) {
         const Layer& L = layers_[li];
         for (int o = 0; o < L.out_dim; ++o) {
@@ -713,6 +767,15 @@ NumberClassifier::NumberClassifier(const std::string& model_path, const std::str
     }
 }
 
+namespace {
+
+// Zero columns [x0, x1) of every row of an 8-bit single-channel 28-wide image.
+void zeroCols(cv::Mat& m, int x0, int x1) {
+    for (int y = 0; y < m.rows; ++y) std::memset(m.ptr<uchar>(y) + x0, 0, static_cast<std::size_t>(x1 - x0));
+}
+
+}  // namespace
+
 cv::Mat NumberClassifier::extractNumber(const cv::Mat& bgr, const ArmorDetection& armor,
                                        int light_len) const {
     // Same warp as the reference implementation the model was trained with:
@@ -726,26 +789,32 @@ cv::Mat NumberClassifier::extractNumber(const cv::Mat& bgr, const ArmorDetection
     const cv::Point2f dst[4] = {{0.f, float(bottom_y)}, {0.f, float(top_y)},
                                 {float(warp_w - 1), float(top_y)},
                                 {float(warp_w - 1), float(bottom_y)}};
-    cv::warpPerspective(bgr, warp_buf_, cv::getPerspectiveTransform(src, dst), {warp_w, kWarpH});
-    const cv::Mat roi_bgr = warp_buf_(cv::Rect((warp_w - 28) / 2, 0, 28, 28));
+    // Per-thread scratch: classifyOne() runs concurrently during parallel fallback search.
+    thread_local cv::Mat warp_buf, roi_buf;
+    cv::warpPerspective(bgr, warp_buf, cv::getPerspectiveTransform(src, dst), {warp_w, kWarpH});
+    const cv::Mat roi_bgr = warp_buf(cv::Rect((warp_w - 28) / 2, 0, 28, 28));
     if (lowlight_enhance_) {
         uchar white_buf[28 * 28];
-        uchar core_vals[18 * 20];
-        int ci = 0;
+        // Histogram of the 18x20 core: exact order statistics without repeated nth_element.
+        int core_hist[256] = {};
         for (int y = 0; y < 28; ++y) {
             const uchar* sp = roi_bgr.ptr<uchar>(y);
             uchar* wp = white_buf + y * 28;
             for (int x = 0; x < 28; ++x) {
                 const uchar mn = std::min(sp[3 * x], std::min(sp[3 * x + 1], sp[3 * x + 2]));
                 wp[x] = mn;
-                if (y >= 4 && y < 24 && x >= 5 && x < 23) core_vals[ci++] = mn;
+                if (y >= 4 && y < 24 && x >= 5 && x < 23) ++core_hist[mn];
             }
         }
         constexpr int n = 18 * 20;
-        const auto nth = [&](double q) {
+        const auto nth = [&core_hist](double q) {
             const int idx = std::min(n - 1, static_cast<int>(n * q));
-            std::nth_element(core_vals, core_vals + idx, core_vals + n);
-            return static_cast<int>(core_vals[idx]);
+            int acc = 0;
+            for (int v = 0; v < 256; ++v) {
+                acc += core_hist[v];
+                if (acc > idx) return v;
+            }
+            return 255;
         };
         const int p20 = nth(0.20);
         const int p92 = nth(0.92);
@@ -763,34 +832,34 @@ cv::Mat NumberClassifier::extractNumber(const cv::Mat& bgr, const ArmorDetection
             const double lo = static_cast<double>(p20);
             const double hi = static_cast<double>(std::max(p95, p20 + 2));
             const double scale = 255.0 / (hi - lo);
-            src_w.convertTo(roi_buf_, CV_8U, scale, -lo * scale);
+            src_w.convertTo(roi_buf, CV_8U, scale, -lo * scale);
             // Mask outer 3px left/right columns where saturated light-bar cores bleed in.
-            roi_buf_.colRange(0, 3) = 0;
-            roi_buf_.colRange(25, 28) = 0;
+            zeroCols(roi_buf, 0, 3);
+            zeroCols(roi_buf, 25, 28);
             const double C = ((p95 - p20) <= 8) ? -10.0 : -5.0;
             cv::Mat out;
-            cv::adaptiveThreshold(roi_buf_, out, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv::adaptiveThreshold(roi_buf, out, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
                                   cv::THRESH_BINARY, 19, C);
             // Zero border ring (3px side, 2px top/bottom) to suppress corner screws/edge glow.
-            out.colRange(0, 3) = 0;
-            out.colRange(25, 28) = 0;
-            out.rowRange(0, 2) = 0;
-            out.rowRange(26, 28) = 0;
+            zeroCols(out, 0, 3);
+            zeroCols(out, 25, 28);
+            for (int y : {0, 1, 26, 27}) std::memset(out.ptr<uchar>(y), 0, 28);
             return out;
         }
         // NOTE: the template (and the model's training pipeline) used RGB2GRAY on
         // BGR frames. Kept identical for nominal bright frames.
-        cv::cvtColor(roi_bgr, roi_buf_, cv::COLOR_RGB2GRAY);
+        cv::cvtColor(roi_bgr, roi_buf, cv::COLOR_RGB2GRAY);
     } else {
-        cv::cvtColor(roi_bgr, roi_buf_, cv::COLOR_RGB2GRAY);
+        cv::cvtColor(roi_bgr, roi_buf, cv::COLOR_RGB2GRAY);
     }
     cv::Mat out;
-    cv::adaptiveThreshold(roi_buf_, out, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C, cv::THRESH_BINARY,
+    cv::adaptiveThreshold(roi_buf, out, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C, cv::THRESH_BINARY,
                           19, -3);
     return out;
 }
 
 bool NumberClassifier::classifyOne(const cv::Mat& bgr, ArmorDetection& armor, int light_len) {
+    calls_.inc();
     armor.number_img = extractNumber(bgr, armor, light_len);
     int idx = 0;
     float conf = 0.f;
@@ -1331,12 +1400,15 @@ void Detector::refineCorners(const cv::Mat& bgr, Light& light) const {
     cv::extractChannel(bgr(box), roi, (light.color == Color::RED) ? 2 : 0);
     const double mean = cv::mean(roi)[0];
 
-    // intensity-weighted centroid and covariance
+    // intensity-weighted centroid and covariance. Pixels at or below the mean have weight
+    // exactly 0 and add +0.0 to every sum, so skipping them (most of the padded box is dark
+    // background) leaves the accumulation order and the result bit-identical.
     double sw = 0, sx = 0, sy = 0;
     for (int y = 0; y < roi.rows; ++y) {
         const uchar* p = roi.ptr<uchar>(y);
         for (int x = 0; x < roi.cols; ++x) {
-            const double w = std::max(0.0, p[x] - mean);
+            if (!(p[x] > mean)) continue;
+            const double w = p[x] - mean;
             sw += w, sx += w * x, sy += w * y;
         }
     }
@@ -1346,7 +1418,8 @@ void Detector::refineCorners(const cv::Mat& bgr, Light& light) const {
     for (int y = 0; y < roi.rows; ++y) {
         const uchar* p = roi.ptr<uchar>(y);
         for (int x = 0; x < roi.cols; ++x) {
-            const double w = std::max(0.0, p[x] - mean);
+            if (!(p[x] > mean)) continue;
+            const double w = p[x] - mean;
             cxx += w * (x - mx) * (x - mx);
             cyy += w * (y - my) * (y - my);
             cxy += w * (x - mx) * (y - my);
@@ -1462,6 +1535,12 @@ void Detector::refineCorners(const cv::Mat& bgr, Light& light) const {
     light.length = new_len;
 }
 
+std::size_t Detector::fallbackChunk() const {
+    if (cfg_.fallback_threads == 1) return 1;
+    const int n = cfg_.fallback_threads > 1 ? cfg_.fallback_threads : cv::getNumThreads();
+    return static_cast<std::size_t>(std::max(1, n));
+}
+
 void Detector::resetTemplate() {
     target_tmpl_acc_.release();
     target_tmpl_bin_.release();
@@ -1529,12 +1608,6 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
         !target_label.empty() && target_tmpl_label_ == target_label &&
         !target_tmpl_bin_.empty() && !target_tmpl_dil_.empty();
 
-    const auto isIgnored = [&](const std::string& num) {
-        for (const auto& ig : cfg_.ignore_classes)
-            if (num == ig) return true;
-        return num == "negative" || num == "1" || num == "base" || num == "unknown";
-    };
-
     float best_mlp_score = -1e9f;
     float best_mlp_conf = 0.f;
     bool mlp_found = false;
@@ -1545,7 +1618,19 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
     bool partial_found = false;
     ArmorDetection best_partial_det;
 
+    // A bar evaluated by an earlier pass of this frame failed every hypothesis it was given.
+    // Only the residual-shear stage (run for the longest bar alone) can still be pending.
+    const auto findSeen = [this](const Light& l) -> FallbackMemo::SingleBar* {
+        for (auto& s : memo_.single)
+            if (sameLight(s.bar, l)) return &s;
+        return nullptr;
+    };
+    std::vector<bool> stage2_ran(cands.size(), false);
+
     for (std::size_t bi = 0; bi < cands.size(); ++bi) {
+        const FallbackMemo::SingleBar* seen = findSeen(cands[bi]);
+        if (seen && (seen->stage2_done || bi != 0)) continue;
+        const bool skip_stage1 = (seen != nullptr);
         Light bar = cands[bi];
         if (cfg_.refine_corners) refineCorners(frame, bar);
         cv::Point2f v = bar.bottom - bar.top;
@@ -1566,19 +1651,28 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
             if (std::abs(sy0) > 0.12f) sy_stage2.push_back(0.f);
         }
 
-        int prefer_side = 0;
-        if (has_prior) {
-            const double ydeg = wrapAngle(*prior_yaw) * 180.0 / kPi;
-            if (ydeg > 8.0) prefer_side = +1;
-            else if (ydeg < -8.0) prefer_side = -1;
-        }
+        const int prefer_side = preferredSide(prior_yaw);
         const int sides_l[2] = {-1, +1};
         const int sides_r[2] = {+1, -1};
         const int* sides = (prefer_side > 0) ? sides_r : sides_l;
 
+        // One single-bar hypothesis: geometry is decided up front (cheap, sequential); the
+        // classification and template score are pure and run speculatively in parallel.
+        struct Hyp {
+            float ratio = 0.f;
+            bool fully_in = false;
+            bool mlp_in = false;
+            ArmorDetection cand;
+            bool classified = false;
+            bool pass_mlp = false;
+            bool dice_eval = false;
+            double dice = 0.0;
+        };
         auto evalSet = [&](int side, float sy, const std::vector<float>& rset,
                            bool& hit_mlp_side) {
             const cv::Point2f dir = n_right * static_cast<float>(side);
+            std::vector<Hyp> hyps;
+            hyps.reserve(rset.size());
             for (float ratio : rset) {
                 if (ratio < 0.46f && h < 24.f) continue;
                 const float sh_ratio =
@@ -1616,7 +1710,11 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
                         continue;
                 }
 
-                ArmorDetection cand;
+                Hyp hp;
+                hp.ratio = ratio;
+                hp.fully_in = fully_in;
+                hp.mlp_in = mlp_in;
+                ArmorDetection& cand = hp.cand;
                 cand.type = ArmorType::SMALL;
                 cand.color = bar.color;
                 cand.single_light = true;
@@ -1637,55 +1735,70 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
                 }
                 cand.center =
                     (cand.corners[0] + cand.corners[1] + cand.corners[2] + cand.corners[3]) * 0.25f;
+                hyps.push_back(std::move(hp));
+            }
 
-                if (!classifier_.classifyOne(frame, cand)) continue;
+            const auto eval = [&](std::size_t i) {
+                Hyp& hp = hyps[i];
+                ArmorDetection& cand = hp.cand;
+                hp.classified = classifier_.classifyOne(frame, cand);
+                if (!hp.classified) return;
                 const int nz = cv::countNonZero(cand.number_img);
-
                 const double eff_min_conf =
-                    fully_in ? min_conf : std::max(min_conf, is_tracking ? 0.85 : 0.96);
-                bool passed_mlp = false;
-                if (mlp_in && nz >= 70 && nz <= 450 && !isIgnored(cand.number) &&
+                    hp.fully_in ? min_conf : std::max(min_conf, is_tracking ? 0.85 : 0.96);
+                hp.pass_mlp =
+                    hp.mlp_in && nz >= 70 && nz <= 450 && !isRejectedLabel(cand.number, cfg_.ignore_classes) &&
                     cand.confidence >= eff_min_conf &&
                     (is_tracking || (cand.number != "guard" && cand.number != "outpost")) &&
-                    (!is_tracking || target_label.empty() || cand.number == target_label)) {
-                    passed_mlp = true;
-                    hit_mlp_side = true;
-                    const float score =
-                        cand.confidence - (has_prior ? 0.12f * std::abs(ratio - r_pred) : 0.f);
-                    if (score > best_mlp_score) {
-                        best_mlp_score = score;
-                        best_mlp_conf = cand.confidence;
-                        best_mlp_det = std::move(cand);
-                        mlp_found = true;
-                    }
-                    if (best_mlp_conf >= 0.95f) return true;
-                }
-
-                if (!passed_mlp && !mlp_found && can_partial && h >= 20.f && nz >= 45 &&
-                    nz <= 450) {
-                    const double dice = evalPartialTemplate(
+                    (!is_tracking || target_label.empty() || cand.number == target_label);
+                // The template path only applies while no MLP hit exists; that is decided at
+                // commit time, so the (pure) score is computed whenever it could be needed.
+                if (!hp.pass_mlp && can_partial && h >= 20.f && nz >= 45 && nz <= 450) {
+                    hp.dice = evalPartialTemplate(
                         cand.number_img, target_tmpl_bin_, target_tmpl_dil_, cand.corners,
                         frame.size(), side, cfg_.partial_template_min_cov,
                         cfg_.partial_template_max_leak, cfg_.partial_template_min_dice);
-                    if (dice > 0.0) {
-                        const double pscore =
-                            dice - (has_prior ? 0.08 * std::abs(ratio - r_pred) : 0.0);
-                        if (pscore > best_partial_score) {
-                            best_partial_score = pscore;
-                            best_partial_dice = dice;
-                            cand.number = target_label;
-                            cand.confidence = static_cast<float>(dice);
-                            best_partial_det = std::move(cand);
-                            partial_found = true;
-                        }
+                    hp.dice_eval = true;
+                }
+            };
+            bool stop = false;
+            const auto commit = [&](std::size_t i) {
+                Hyp& hp = hyps[i];
+                if (!hp.classified) return true;
+                if (hp.pass_mlp) {
+                    hit_mlp_side = true;
+                    const float score =
+                        hp.cand.confidence - (has_prior ? 0.12f * std::abs(hp.ratio - r_pred) : 0.f);
+                    if (score > best_mlp_score) {
+                        best_mlp_score = score;
+                        best_mlp_conf = hp.cand.confidence;
+                        best_mlp_det = std::move(hp.cand);
+                        mlp_found = true;
+                    }
+                    if (best_mlp_conf >= 0.95f) {
+                        stop = true;
+                        return false;
+                    }
+                } else if (!mlp_found && hp.dice_eval && hp.dice > 0.0) {
+                    const double pscore =
+                        hp.dice - (has_prior ? 0.08 * std::abs(hp.ratio - r_pred) : 0.0);
+                    if (pscore > best_partial_score) {
+                        best_partial_score = pscore;
+                        best_partial_dice = hp.dice;
+                        hp.cand.number = target_label;
+                        hp.cand.confidence = static_cast<float>(hp.dice);
+                        best_partial_det = std::move(hp.cand);
+                        partial_found = true;
                     }
                 }
-            }
-            return false;
+                return true;
+            };
+            speculateInOrder(hyps.size(), fallbackChunk(), eval, commit);
+            return stop;
         };
 
         // Stage 1: pinhole shear sy0 across full ratio list
-        for (int si = 0; si < 2; ++si) {
+        for (int si = 0; si < 2 && !skip_stage1; ++si) {
             bool hit_side = false;
             if (evalSet(sides[si], sy0, ratios, hit_side)) break;
             if (prefer_side != 0 && si == 0 && hit_side) break;
@@ -1693,6 +1806,7 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
 
         // Stage 2: residual shear offsets only on longest bar when Stage 1 didn't hit high-conf MLP
         if (bi == 0 && best_mlp_conf < 0.92f && !sy_stage2.empty()) {
+            stage2_ran[bi] = true;
             for (float sy : sy_stage2) {
                 bool early = false;
                 for (int si = 0; si < 2; ++si) {
@@ -1717,6 +1831,16 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
         out = std::move(best_partial_det);
         return true;
     }
+    // Nothing passed: every candidate bar exhausted its hypotheses (stage 2 is either done,
+    // disabled, or never applies to a non-longest bar). Remember them for a later pass.
+    for (std::size_t bi = 0; bi < cands.size(); ++bi) {
+        const bool done = stage2_ran[bi] || !cfg_.single_light_shear_enable;
+        if (FallbackMemo::SingleBar* s = findSeen(cands[bi])) {
+            s->stage2_done = s->stage2_done || done;
+        } else {
+            memo_.single.push_back({cands[bi], done});
+        }
+    }
     return false;
 }
 
@@ -1731,11 +1855,29 @@ bool Detector::inferFromTwoLightsDigit(const cv::Mat& frame, const std::vector<L
 
     float best_conf = -1.f;
     bool found = false;
+    const auto seenPair = [this](const Light& l, const Light& r) {
+        for (const auto& p : memo_.pair_digit)
+            if (sameLight(p.first, l) && sameLight(p.second, r)) return true;
+        return false;
+    };
+    // Each plausible pair is one task (digit-box search + up to two quad fits), evaluated
+    // speculatively in parallel and committed in the original pair order.
+    struct PairTask {
+        Light l, r;
+        cv::Rect sr;
+        float dx = 0.f, pad_y = 0.f;
+        std::vector<ArmorDetection> cands;
+        std::vector<char> ok;
+    };
+    std::vector<std::pair<Light, Light>> tried;
+    std::vector<PairTask> tasks;
     for (std::size_t i = 0; i < cands.size(); ++i) {
         for (std::size_t j = i + 1; j < cands.size(); ++j) {
             const Light* l = &cands[i];
             const Light* r = &cands[j];
             if (l->center.x > r->center.x) std::swap(l, r);
+            if (seenPair(*l, *r)) continue;
+            tried.emplace_back(*l, *r);
             const float dx = r->center.x - l->center.x;
             const float dy = std::abs(r->center.y - l->center.y);
             const float avg = 0.5f * (l->length + r->length);
@@ -1747,27 +1889,50 @@ bool Detector::inferFromTwoLightsDigit(const cv::Mat& frame, const std::vector<L
             }
             const float pad_y = std::max(avg * 1.65f, dx * 0.30f);
             const float mid_y = 0.5f * (l->center.y + r->center.y);
-            const cv::Rect sr(cvRound(l->center.x + 0.06f * dx), cvRound(mid_y - pad_y),
-                              cvRound(0.88f * dx), cvRound(2.0f * pad_y));
-            std::vector<DigitBox> dbs;
-            if (!findDigitBoxes(frame, sr, dx * 0.22, dx * 0.88, 6.0, pad_y * 1.8, dbs)) continue;
-            const std::size_t n_try = std::min<std::size_t>(2, dbs.size());
-            for (std::size_t k = 0; k < n_try; ++k) {
-                ArmorDetection cand;
-                if (evalDigitQuad(frame, classifier_, dbs[k].rect, &l->center, &r->center, l, r,
-                                  cfg_.digit_bar_height_ratio, cfg_.digit_armor_width_ratio,
-                                  cfg_.enemy_color, cfg_.ignore_classes, is_tracking, target_label,
-                                  cfg_.digit_fit_min_conf, cand)) {
-                    if (cand.confidence > best_conf) {
-                        best_conf = cand.confidence;
-                        out = std::move(cand);
-                        found = true;
-                    }
-                    if (best_conf >= 0.94f) return true;
-                }
-            }
+            PairTask t;
+            t.l = *l;
+            t.r = *r;
+            t.dx = dx;
+            t.pad_y = pad_y;
+            t.sr = cv::Rect(cvRound(l->center.x + 0.06f * dx), cvRound(mid_y - pad_y),
+                            cvRound(0.88f * dx), cvRound(2.0f * pad_y));
+            tasks.push_back(std::move(t));
         }
     }
+    const auto eval = [&](std::size_t i) {
+        PairTask& t = tasks[i];
+        std::vector<DigitBox> dbs;
+        if (!findDigitBoxes(frame, t.sr, t.dx * 0.22, t.dx * 0.88, 6.0, t.pad_y * 1.8, dbs)) return;
+        const std::size_t n_try = std::min<std::size_t>(2, dbs.size());
+        t.cands.resize(n_try);
+        t.ok.assign(n_try, 0);
+        for (std::size_t k = 0; k < n_try; ++k) {
+            t.ok[k] = evalDigitQuad(frame, classifier_, dbs[k].rect, &t.l.center, &t.r.center, &t.l,
+                                    &t.r, cfg_.digit_bar_height_ratio, cfg_.digit_armor_width_ratio,
+                                    cfg_.enemy_color, cfg_.ignore_classes, is_tracking, target_label,
+                                    cfg_.digit_fit_min_conf, t.cands[k]);
+        }
+    };
+    bool done = false;
+    const auto commit = [&](std::size_t i) {
+        PairTask& t = tasks[i];
+        for (std::size_t k = 0; k < t.ok.size(); ++k) {
+            if (!t.ok[k]) continue;
+            if (t.cands[k].confidence > best_conf) {
+                best_conf = t.cands[k].confidence;
+                out = std::move(t.cands[k]);
+                found = true;
+            }
+            if (best_conf >= 0.94f) {
+                done = true;
+                return false;
+            }
+        }
+        return true;
+    };
+    speculateInOrder(tasks.size(), fallbackChunk(), eval, commit);
+    if (done) return true;
+    if (!found) memo_.pair_digit.insert(memo_.pair_digit.end(), tried.begin(), tried.end());
     return found;
 }
 
@@ -1785,12 +1950,7 @@ bool Detector::inferFromSingleLightDigit(const cv::Mat& frame, const std::vector
               [](const Light& a, const Light& b) { return a.length > b.length; });
     if (cands.size() > 2) cands.resize(2);
 
-    int prefer_side = 0;
-    if (prior_yaw.has_value()) {
-        const double ydeg = wrapAngle(*prior_yaw) * 180.0 / kPi;
-        if (ydeg > 8.0) prefer_side = +1;
-        else if (ydeg < -8.0) prefer_side = -1;
-    }
+    const int prefer_side = preferredSide(prior_yaw);
     const int sides_l[2] = {-1, +1};
     const int sides_r[2] = {+1, -1};
     const int* sides = (prefer_side > 0) ? sides_r : sides_l;
@@ -1800,42 +1960,95 @@ bool Detector::inferFromSingleLightDigit(const cv::Mat& frame, const std::vector
     const float max_w_cap = std::min(420.0f, frame.cols * 0.35f);
     float best_conf = -1.f;
     bool found = false;
+    const auto seenBar = [this](const Light& l) {
+        for (const auto& s : memo_.single_digit)
+            if (sameLight(s, l)) return true;
+        return false;
+    };
+    // One task per (bar, side) in the original visiting order: digit-box search + up to two
+    // quad fits, evaluated speculatively in parallel and committed in order.
+    struct SideTask {
+        Light bar;
+        int bar_idx = 0;
+        int si = 0;
+        int side = 0;
+        cv::Rect sr;
+        float est_w = 0.f, pad_y = 0.f;
+        bool boxes = false;
+        std::vector<ArmorDetection> cands;
+        std::vector<char> ok;
+    };
+    std::vector<Light> tried;
+    std::vector<SideTask> tasks;
+    int bar_idx = 0;
     for (const auto& b : cands) {
         if (b.length < cfg_.min_light_length) continue;
+        if (seenBar(b)) continue;
+        tried.push_back(b);
         Light bar = b;
         if (cfg_.refine_corners) refineCorners(frame, bar);
         const float est_w = std::clamp(bar.length * 10.0f, 180.0f, max_w_cap);
         const float pad_y = std::max(bar.length * 1.65f, est_w * 0.32f);
         for (int si = 0; si < 2; ++si) {
-            const int side = sides[si];
-            const int x0 =
-                (side > 0) ? cvRound(bar.center.x + 3.0f) : cvRound(bar.center.x - est_w * 1.15f);
-            const cv::Rect sr(x0, cvRound(bar.center.y - pad_y), cvRound(est_w * 1.15f),
-                              cvRound(2.0f * pad_y));
-            std::vector<DigitBox> dbs;
-            if (!findDigitBoxes(frame, sr, 18.0, est_w * 0.88, 6.0, pad_y * 1.8, dbs)) continue;
-            const std::size_t n_try = std::min<std::size_t>(2, dbs.size());
-            for (std::size_t k = 0; k < n_try; ++k) {
-                ArmorDetection cand;
-                if (evalDigitQuad(frame, classifier_, dbs[k].rect,
-                                  (side > 0) ? &bar.center : nullptr,
-                                  (side < 0) ? &bar.center : nullptr,
-                                  (side > 0) ? &bar : nullptr,
-                                  (side < 0) ? &bar : nullptr,
-                                  cfg_.digit_bar_height_ratio, cfg_.digit_armor_width_ratio,
-                                  cfg_.enemy_color, cfg_.ignore_classes, is_tracking, target_label,
-                                  min_conf, cand)) {
-                    if (cand.confidence > best_conf) {
-                        best_conf = cand.confidence;
-                        out = std::move(cand);
-                        found = true;
-                    }
-                    if (best_conf >= 0.94f) return true;
-                }
-            }
-            if (prefer_side != 0 && si == 0 && found) break;
+            SideTask t;
+            t.bar = bar;
+            t.bar_idx = bar_idx;
+            t.si = si;
+            t.side = sides[si];
+            t.est_w = est_w;
+            t.pad_y = pad_y;
+            const int x0 = (t.side > 0) ? cvRound(bar.center.x + 3.0f)
+                                        : cvRound(bar.center.x - est_w * 1.15f);
+            t.sr = cv::Rect(x0, cvRound(bar.center.y - pad_y), cvRound(est_w * 1.15f),
+                            cvRound(2.0f * pad_y));
+            tasks.push_back(std::move(t));
         }
+        ++bar_idx;
     }
+    const auto eval = [&](std::size_t i) {
+        SideTask& t = tasks[i];
+        std::vector<DigitBox> dbs;
+        t.boxes = findDigitBoxes(frame, t.sr, 18.0, t.est_w * 0.88, 6.0, t.pad_y * 1.8, dbs);
+        if (!t.boxes) return;
+        const std::size_t n_try = std::min<std::size_t>(2, dbs.size());
+        t.cands.resize(n_try);
+        t.ok.assign(n_try, 0);
+        for (std::size_t k = 0; k < n_try; ++k) {
+            t.ok[k] = evalDigitQuad(frame, classifier_, dbs[k].rect,
+                                    (t.side > 0) ? &t.bar.center : nullptr,
+                                    (t.side < 0) ? &t.bar.center : nullptr,
+                                    (t.side > 0) ? &t.bar : nullptr,
+                                    (t.side < 0) ? &t.bar : nullptr,
+                                    cfg_.digit_bar_height_ratio, cfg_.digit_armor_width_ratio,
+                                    cfg_.enemy_color, cfg_.ignore_classes, is_tracking,
+                                    target_label, min_conf, t.cands[k]);
+        }
+    };
+    bool done = false;
+    int skip_side1_of = -1;  // with a yaw prior, a hit on the preferred side skips the other
+    const auto commit = [&](std::size_t i) {
+        SideTask& t = tasks[i];
+        if (t.si == 1 && t.bar_idx == skip_side1_of) return true;
+        // A side whose digit-box search found nothing never reaches the side-skip check.
+        if (!t.boxes) return true;
+        for (std::size_t k = 0; k < t.ok.size(); ++k) {
+            if (!t.ok[k]) continue;
+            if (t.cands[k].confidence > best_conf) {
+                best_conf = t.cands[k].confidence;
+                out = std::move(t.cands[k]);
+                found = true;
+            }
+            if (best_conf >= 0.94f) {
+                done = true;
+                return false;
+            }
+        }
+        if (prefer_side != 0 && t.si == 0 && found) skip_side1_of = t.bar_idx;
+        return true;
+    };
+    speculateInOrder(tasks.size(), fallbackChunk(), eval, commit);
+    if (done) return true;
+    if (!found) memo_.single_digit.insert(memo_.single_digit.end(), tried.begin(), tried.end());
     return found;
 }
 
@@ -1969,10 +2182,26 @@ std::vector<ArmorDetection> Detector::detect(const cv::Mat& bgr, DetectorDebug* 
 std::vector<ArmorDetection> Detector::detect(const cv::Mat& bgr, const cv::Rect& roi_hint,
                                            DetectorDebug* debug, std::optional<double> prior_yaw,
                                            bool is_tracking, const std::string& target_label) {
+    classifier_.resetCallCount();
+    std::vector<ArmorDetection> out =
+        detectImpl(bgr, roi_hint, debug, prior_yaw, is_tracking, target_label);
+    if (debug) debug->classify_calls = classifier_.callCount();
+    return out;
+}
+
+std::vector<ArmorDetection> Detector::detectImpl(const cv::Mat& bgr, const cv::Rect& roi_hint,
+                                               DetectorDebug* debug,
+                                               std::optional<double> prior_yaw, bool is_tracking,
+                                               const std::string& target_label) {
+    memo_.clear();
     if (debug) {
+        // Reset every per-frame field: callers (e.g. Pipeline) may reuse one debug object.
         debug->used_roi = false;
         debug->roi = cv::Rect();
         debug->rejected.clear();
+        debug->lights.clear();
+        debug->pairs_before_classify = 0;
+        debug->mask.release();
     }
     cv::Mat frame;
     if (!normalizeFrame(bgr, frame)) return {};

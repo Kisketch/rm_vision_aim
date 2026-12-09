@@ -43,7 +43,7 @@ The system is organized around three constraints that matter on a real turret ho
 
 ## Quick start
 
-Ubuntu 22.04+ (or Linux), CMake ≥ 3.16, a C++17 compiler, OpenCV 4, and Hikrobot MVS SDK (`/opt/MVS`). Clone, build Release binaries, run offline verification immediately, then fetch the `v1.0.0` media bundle:
+Ubuntu 22.04+ (or Linux), CMake ≥ 3.16, a C++17 compiler, OpenCV 4, and Hikrobot MVS SDK (`/opt/MVS`; only needed for the live camera: without it the camera mode is disabled and video / image / benchmark / self-test still build). Clone, build Release binaries, run offline verification immediately, then fetch the `v1.0.0` media bundle:
 
 ```bash
 git clone https://github.com/Kisketch/rm_vision_aim.git
@@ -56,6 +56,7 @@ cmake --build build -j"$(nproc)"
 ./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_blue_on.jpg --no-gui
 ./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_off.jpg --no-gui
 ./build/plate_test --config config/blue_plate4.yaml --benchmark
+(cd build && ctest --output-on-failure)   # unit tests + self-test (+ video regression gate when videos exist)
 
 ./scripts/download_dataset.sh
 ./scripts/run_video_regression.sh
@@ -159,6 +160,23 @@ Single-thread Release (`-O3 -march=native` on Ubuntu 22.04.5 LTS, Intel Core Ult
 | Peak RSS (`VmHWM`) | `97.6–101.9 MB` | `86.5–90.5 MB` | **`27.5–27.8 MB`** (`28,136–28,484 KB`) | **−72.4% RAM** |
 | Memory growth at `165 Hz` (`6.06 ms` budget) | — | — | **Constant (`+~3 KB` for `match_hist_`)** | `6.4×–60×` compute headroom |
 
+**Fallback tail latency (detections unchanged frame for frame).** Average latency was already low; what threatens a `165 Hz` budget is the hard frames, where time ≈ `0.3 ms + ~50 µs × digit classifications` and the single-bar / digit-fusion fallbacks could spend up to 160 classifications on one frame. Three changes, all keeping the output bit-identical:
+- when the ROI pass misses and the full frame is rescanned, bars and bar pairs the ROI pass already rejected are not evaluated again;
+- independent fallback hypotheses are evaluated speculatively in parallel and committed in their original order (`detector.fallback_threads`: `0` = auto, `1` = strictly sequential);
+- hot-path micro-optimizations: histogram order statistics instead of four `nth_element` calls, the corner PCA skips background pixels whose weight is exactly zero, per-thread classifier scratch buffers.
+
+A/B over all 12 recordings (16,985 frames), interleaved 3 runs, per-frame median:
+
+| Metric | Before | After | Change |
+|---|---:|---:|---|
+| Mean / p50 | `0.456 / 0.336 ms` | `0.370 / 0.330 ms` | mean `−19%` |
+| p95 / p99 | `1.20 / 3.73 ms` | `0.67 / 1.89 ms` | `−44% / −49%` |
+| p99.9 / worst frame | `6.06 / 10.74 ms` | `3.13 / 4.78 ms` | worst frame now inside the `6.06 ms` `165 Hz` budget |
+| Frames > 2 ms | `680` | `129` | `−81%` |
+| Detection / tracking / 150 ms error | — | **identical on every frame** | `0` frames differ |
+
+On the heaviest clip (`042304`) total CPU time did not grow either (user `6.24 → 5.45 s`): the exact micro-optimizations save more work than speculation wastes. Reproduce with [docs/TESTING.md](docs/TESTING.md) section 4.
+
 ### 12 real recordings (`1440×1080 @ 47.49 Hz`, `150 ms` prediction)
 
 ![12 real recordings: detection recovery and per-frame latency](docs/charts/video_regression.svg)
@@ -193,12 +211,14 @@ Weighted average across all **16,985 frames** is **0.46 ms/frame** (**0.49 ms/fr
 
 ```text
 rm_vision_aim/
-├── CMakeLists.txt                       # Release flags (-O3 -march=native -Wl,--as-needed), MVS link
+├── CMakeLists.txt                       # Release flags (-O3 -march=native -Wl,--as-needed), optional MVS, ctest
 ├── LICENSE                              # MIT License
 ├── README.md · README.zh-CN.md          # Bilingual project guide & measured benchmarks
 │
-├── include/autoaim/                     # Public headers (config, detector, pose, tracker, mvs_camera, dashboard)
+├── include/autoaim/                     # Public headers (config, detector, pose, tracker, pipeline, mvs_camera, dashboard)
 ├── src/                                 # Core implementations + main.cpp (plate_test) + headless_main.cpp (plate_headless)
+│                                        #   pipeline.cpp: the one-frame chain both binaries share (detect → PnP → rescue → EKF)
+├── tests/autoaim_tests.cpp              # Unit tests (ctest), incl. parallel-vs-sequential fallback equivalence
 ├── config/
 │   └── blue_plate4.yaml                 # Measured 6 mm intrinsics, Blue #4 geometry, single-plate EKF tuning
 ├── model/
@@ -207,7 +227,10 @@ rm_vision_aim/
 │
 ├── scripts/
 │   ├── download_dataset.sh              # Fetches demo video, 12 raw clips & 23 calibration PNGs from Release v1.0.0
-│   └── run_video_regression.sh          # Batch regression runner across all rec_*.avi clips
+│   ├── run_video_regression.sh          # Batch regression runner across all rec_*.avi clips (optional per-frame CSV)
+│   ├── regression_report.py             # Summaries, frame-by-frame run diffs, gate against the golden file
+│   ├── regression_golden.csv            # Frozen per-video detection / tracking / 150 ms error baseline
+│   └── check_video_regression.sh        # ctest entry for the video regression gate
 ├── docs/
 │   ├── REPRODUCE.md                     # End-to-end reproduction, calibration & 165 Hz migration guide
 │   ├── TESTING.md                       # Acceptance gates, memory audit & full baseline table
@@ -224,7 +247,9 @@ rm_vision_aim/
 
 ## Build, run and 165 Hz deployment
 
-Requirements: Ubuntu 22.04+, CMake ≥ 3.16, C++17, OpenCV 4 (`core`, `imgproc`, `calib3d` for `plate_headless`; add `imgcodecs`, `videoio`, `highgui` for `plate_test`), and Hikrobot MVS SDK.
+Requirements: Ubuntu 22.04+, CMake ≥ 3.16, C++17, OpenCV 4 (`core`, `imgproc`, `calib3d` for `plate_headless`; add `imgcodecs`, `videoio`, `highgui` for `plate_test`), and (optionally) Hikrobot MVS SDK.
+
+CMake options: `-DAUTOAIM_WITH_MVS=OFF` skips the live camera; `-DAUTOAIM_NATIVE_ARCH=OFF` drops `-march=native` (required when the binary runs on a different CPU than the build machine); `-DAUTOAIM_BUILD_TESTS=OFF` skips the tests.
 
 ```bash
 # Release build
@@ -261,6 +286,7 @@ Memory stays constant at **~28–35 MB** (`match_hist_` adds ~3 KB). Update four
 - [`docs/REPRODUCE.md`](docs/REPRODUCE.md) — step-by-step environment setup, measured calibration parameters, dataset recovery, HUD regeneration, and `165 Hz` migration details.
 - [`docs/TESTING.md`](docs/TESTING.md) — static image gates, 13-case synthetic `--benchmark` expectations, `ldd` / `VmHWM` memory audit commands, and complete 12-video reference table.
 - [`scripts/download_dataset.sh`](scripts/download_dataset.sh) & [`scripts/run_video_regression.sh`](scripts/run_video_regression.sh) — automated Release `v1.0.0` asset fetcher (with SHA-256 checks) and sequential 12-clip regression harness.
+- [`scripts/regression_report.py`](scripts/regression_report.py) — per-video summaries from per-frame CSVs (incl. p50/p95/p99 and classifier calls per frame), frame-by-frame comparison of two runs, and the regression gate against [`scripts/regression_golden.csv`](scripts/regression_golden.csv).
 
 ## License
 

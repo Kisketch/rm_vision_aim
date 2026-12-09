@@ -3,6 +3,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -22,6 +23,22 @@ struct RejectedArmor {
     std::string reason;
 };
 
+// Copyable relaxed atomic counter: keeps NumberClassifier movable while classifyOne() may be
+// called from several threads during parallel fallback evaluation.
+struct RelaxedCounter {
+    std::atomic<int> v{0};
+    RelaxedCounter() = default;
+    RelaxedCounter(const RelaxedCounter& o) : v(o.get()) {}
+    RelaxedCounter& operator=(const RelaxedCounter& o) {
+        v.store(o.get(), std::memory_order_relaxed);
+        return *this;
+    }
+    void inc() { v.fetch_add(1, std::memory_order_relaxed); }
+    int get() const { return v.load(std::memory_order_relaxed); }
+    void reset() { v.store(0, std::memory_order_relaxed); }
+};
+
+// forward() is thread-safe: activations live in per-thread scratch, weights are read-only.
 class TinyOnnxMlp {
 public:
     bool load(const std::string& onnx_path);
@@ -38,10 +55,10 @@ private:
     };
     std::vector<Layer> layers_;
     std::vector<float> w0_col_;  // Layer 0 transposed to [784 x out0] for sparse binary forward
-    mutable std::vector<float> h0_;
-    mutable std::vector<float> h1_;
+    int max_dim_ = 0;
 };
 
+// classifyOne() is thread-safe (per-thread scratch buffers); the setters are not.
 class NumberClassifier {
 public:
     NumberClassifier(const std::string& model_path, const std::string& label_path,
@@ -57,6 +74,9 @@ public:
     void setLowlightEnhance(bool en) { lowlight_enhance_ = en; }
     void setAllowFallback(bool en) { allow_fallback_ = en; }
     bool ok() const { return mlp_.ok(); }
+    // Number of classifyOne() calls since the last reset (per-frame cost driver).
+    int callCount() const { return calls_.get(); }
+    void resetCallCount() { calls_.reset(); }
 
 private:
     cv::Mat extractNumber(const cv::Mat& bgr, const ArmorDetection& armor, int light_len = 12) const;
@@ -66,8 +86,7 @@ private:
     std::vector<std::string> ignore_;
     bool lowlight_enhance_ = true;
     bool allow_fallback_ = false;
-    mutable cv::Mat warp_buf_;
-    mutable cv::Mat roi_buf_;
+    RelaxedCounter calls_;
 };
 
 struct DetectorDebug {
@@ -78,6 +97,7 @@ struct DetectorDebug {
     bool used_roi = false;
     cv::Rect roi;
     std::vector<RejectedArmor> rejected;
+    int classify_calls = 0;  // 28x28 MLP classifications spent on this frame
 };
 
 class Detector {
@@ -96,6 +116,9 @@ public:
     const DetectorConfig& config() const { return cfg_; }
 
 private:
+    std::vector<ArmorDetection> detectImpl(const cv::Mat& bgr, const cv::Rect& roi_hint,
+                                           DetectorDebug* debug, std::optional<double> prior_yaw,
+                                           bool is_tracking, const std::string& target_label);
     bool normalizeFrame(const cv::Mat& bgr, cv::Mat& frame) const;
     std::vector<Light> findLights(const cv::Mat& bgr, cv::Mat& mask, bool want_mask) const;
     std::vector<ArmorDetection> finishDetect(const cv::Mat& frame, std::vector<Light> lights,
@@ -117,9 +140,31 @@ private:
     std::vector<ArmorDetection> matchLights(const std::vector<Light>& lights) const;
     bool containsOtherLight(const Light& a, const Light& b, const std::vector<Light>& lights) const;
     void refineCorners(const cv::Mat& bgr, Light& light) const;
+    // How many fallback hypotheses are evaluated speculatively at once (1 = sequential).
+    std::size_t fallbackChunk() const;
+
+    // Fallback hypotheses that already failed during the current detect() call. When the
+    // ROI pass misses and the full frame is rescanned, bars and bar pairs that the ROI pass
+    // already evaluated (same geometry, same frame, same prior) are not evaluated again:
+    // identical inputs can only fail again. Cleared at the start of every detect().
+    struct FallbackMemo {
+        struct SingleBar {
+            Light bar;
+            bool stage2_done = false;
+        };
+        std::vector<SingleBar> single;
+        std::vector<Light> single_digit;
+        std::vector<std::pair<Light, Light>> pair_digit;
+        void clear() {
+            single.clear();
+            single_digit.clear();
+            pair_digit.clear();
+        }
+    };
 
     DetectorConfig cfg_;
     NumberClassifier classifier_;
+    FallbackMemo memo_;
     cv::Mat target_tmpl_acc_;
     cv::Mat target_tmpl_bin_;
     cv::Mat target_tmpl_dil_;

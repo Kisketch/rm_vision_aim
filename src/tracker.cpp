@@ -16,6 +16,8 @@ const char* toString(TrackState s) {
     return "?";
 }
 
+namespace {
+
 int chooseInitialTarget(const std::vector<ArmorObservation>& armors) {
     int best = -1;
     double best_d = std::numeric_limits<double>::max();
@@ -23,8 +25,6 @@ int chooseInitialTarget(const std::vector<ArmorObservation>& armors) {
         if (armors[i].image_center_dist < best_d) best_d = armors[i].image_center_dist, best = i;
     return best;
 }
-
-namespace {
 
 // Anisotropic position covariance: tight across the viewing ray, loose along it.
 cv::Matx33d positionNoise(const ArmorObservation& obs, double fx, double px) {
@@ -181,6 +181,10 @@ cv::Rect RobotTracker::predictRoi(double t, const cv::Size& frame_size,
     return clipped;
 }
 
+// Output prediction (lead aiming, ROI and yaw prior). Unlike transition(), which propagates
+// the filter itself with an undamped constant-velocity model, the CV branch here damps the
+// velocity while the perpendicular-acceleration EMA says the target is manoeuvring, so the
+// aim point does not overshoot on stop-and-reverse; the filter state is never damped.
 RobotTracker::Vec RobotTracker::predict(double t) const {
     Vec x = x_;
     const double dt = t - stamp_;

@@ -91,3 +91,4 @@ cmake --build build -j"$(nproc)"
    - 将 `lost_grace_frames` 从 `4` 调整为 `14`（保持 ~85 ms 滑行缓冲）
 3. `detector.digit_only_max_streak` 可从 `15` 调整到 `45`（保持 ~0.27 s 纯数字滑行上限）。
 4. 若驱动偶尔丢帧，可在 `src/mvs_camera.cpp` 中将 `MV_CC_SetImageNodeNum` 由 `2` 微调为 `3`（仅增加约 `1.5~4.7 MB`）。
+5. 兜底搜索（单灯条 / 数字融合）默认按 `detector.fallback_threads: 0` 使用 OpenCV 线程池并行评估候选、按原顺序提交结果，输出与串行完全一致，只降低难帧的尾延迟。若车载电脑核数少或需要给其他进程让出 CPU，可设为 `2`~`4` 限制并发，或设为 `1` 恢复严格串行。
