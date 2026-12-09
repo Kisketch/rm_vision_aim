@@ -18,6 +18,9 @@ struct CameraConfig {
     double gain_db = 12.0;
     std::string balance_white_auto = "Off";
     double frame_rate = 47.5;
+    // End of exposure -> frame complete on the host (sensor readout + USB transfer), used to
+    // place the exposure midpoint from the device timestamp. < 0: estimate from PayloadSize.
+    double transfer_latency_us = -1.0;
 
     cv::Matx33d K() const { return {fx, 0, cx, 0, fy, cy, 0, 0, 1}; }
 };

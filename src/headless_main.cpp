@@ -151,7 +151,9 @@ int main(int argc, char** argv) {
     cv::Mat frame;
     double stamp = 0.0, bloom = 1.0;
     int count = 0;
-    while (!g_stop && cam.grab(frame, stamp)) {
+    while (!g_stop) {
+        // false = timeout or reconnect in progress (logged by MvsCamera); keep polling g_stop.
+        if (!cam.grab(frame, stamp)) continue;
         const cv::Rect roi =
             cfg.detector.roi_enable
                 ? tracker.predictRoi(stamp, frame.size(), detector.config(), pose)
