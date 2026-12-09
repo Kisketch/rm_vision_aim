@@ -1200,7 +1200,16 @@ int main(int argc, char** argv) {
     PredErrorStats err_stats;
     AsyncVideoRecorder recorder;
 
-    while (cam.grab(frame, stamp)) {
+    for (;;) {
+        if (!cam.grab(frame, stamp)) {
+            // Timeout or reconnect in progress (logged by MvsCamera): keep the window alive and
+            // let q / Esc quit while the camera is away.
+            if (!no_gui) {
+                const int key = cv::waitKey(1) & 0xff;
+                if (key == 'q' || key == 27) break;
+            }
+            continue;
+        }
         if (!record_path.empty() && count == 0 && !recorder.active()) {
             recorder.start(record_path, frame.size(), cam.actualFps());
         }
