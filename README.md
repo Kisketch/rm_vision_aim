@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/OpenCV-4%20(no%20DNN)-14b8a6" alt="OpenCV 4 without DNN">
   <img src="https://img.shields.io/badge/TinyOnnxMlp-784%E2%86%928-8b5cf6" alt="Native TinyOnnxMlp">
   <img src="https://img.shields.io/badge/Headless%20RSS-~27.5%20MB-10b981" alt="Headless Peak RSS 27.5 MB">
+  <img src="https://img.shields.io/badge/p99%20latency-1.89%20ms-10b981" alt="p99 frame latency 1.89 ms">
   <a href="https://github.com/Kisketch/rm_vision_aim/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-0ea5e9" alt="Release v1.0.0"></a>
   <img src="https://img.shields.io/badge/license-MIT-f59e0b" alt="MIT license">
 </p>
@@ -37,7 +38,11 @@
 - **Why it fits in ~28 MB at sub-millisecond latency.** Replacing `opencv_dnn` + `libprotobuf` with a native 220-line ONNX `Gemm+Relu` engine (`TinyOnnxMlp`), paired with even-row pigeonhole scanning and persistent member scratch buffers, cuts empty-frame full scan by **25×** (`2.28 → 0.09 ms`, `0.035 ms` headless self-test) and lowers `plate_headless` Peak RSS by **72.4%** (`101.9 → 27.5 MB`).
 - **Why every number is reproducible.** Offline unit/synthetic benchmarks run straight from the cloned repository; all 12 real camera recordings (`540 MB`), 23 calibration images (`48 MB`), and the rendered `1920×1080` telemetry demo video (`250 MB`) ship in [Release `v1.0.0`](https://github.com/Kisketch/rm_vision_aim/releases/tag/v1.0.0) with SHA-256 verification.
 
+- **What this release adds.** Hard-frame fallback search is now evaluated speculatively in parallel and committed in its original order, and the ROI-miss rescan no longer repeats rejected work: across all 12 recordings p99 latency drops **`3.73 → 1.89 ms`** and the worst frame **`10.74 → 4.78 ms`** (inside the `6.06 ms` `165 Hz` budget), with detections unchanged on every frame. The camera now **reconnects automatically after an unplug**, and exposure stamps come from the **device clock**, adding back the ~`5.4 ms` readout + USB transfer the old stamps missed. `plate_test` and `plate_headless` share one `Pipeline`; `ctest` runs unit tests and the video regression gate.
+
 ![Optimization impact: latency and peak RSS memory](docs/charts/latency_memory.svg)
+
+![This release vs v1.0.0: latency percentiles over all frames and p99 per recording](docs/charts/tail_latency.svg)
 
 The system is organized around three constraints that matter on a real turret host: **geometry** — treating left bar, right bar, and sticker `"4"` as coupled planar landmarks rather than requiring both bars to be pristine; **footprint** — shedding heavy DNN/GUI runtime links and heap allocations so 165 Hz leaves over `5 ms` of per-frame margin in `< 30 MB` RSS; and **evidence** — freezing calibration, synthetic corner cases, and all 12 recordings into repeatable scripts. Full tables sit beside their charts in [Measured data](#measured-data).
 
@@ -128,6 +133,12 @@ Profiles showed `cv::dnn::readNetFromONNX` + `libprotobuf` inflated binary link 
 - **Z-symmetric perpendicular-acceleration Singer damping**: adapts to sharp lateral reverses (`manoeuvre_damp_gain: 0.8`, `nis_manoeuvre_thres: 7.5`) without blowing up straight-line velocity leads (`-57.0%` 150 ms 3D error vs raw observations on constant-velocity tests).
 - **Dual mode support**: single-plate bench stabilization (`armors_num: 1`, `obs_freeze_scale: 0.05` in `config/blue_plate4.yaml`) or 4-plate whole-robot spinning mode (`armors_num: 4`, `obs_freeze_scale: 1.0`, `-21.7%` 150 ms 3D error in synthetic spin tests).
 
+### Camera: unplug recovery and device-clock exposure stamps
+
+Both `MvsCamera` ([src/mvs_camera.cpp](src/mvs_camera.cpp)) improvements were measured on the Hikrobot `MV-CS016-10UC` (details in [PR #1](https://github.com/Kisketch/rm_vision_aim/pull/1)):
+- **Automatic reconnect.** An SDK disconnect event, `MV_CC_IsDeviceConnected`, repeated grab errors or `2 s` without a frame marks the camera lost; the handle is closed and the device re-enumerated with `0.25 → 0.5 → 1 → 2 s` back-off, accepting only the same serial number, and every setting (exposure, gain, frame rate, white balance, values changed at run time) is re-applied. Measured: unplug detected within `0.2 s`, full frame rate back about `1 s` after re-plugging, `SIGINT` honoured within `130 ms` while reconnecting. `grab()` returning false now only means "no frame right now"; the main loops no longer exit on a dropout.
+- **Device-clock stamps.** The old stamp was the host arrival time, which missed the readout + USB transfer after the exposure (~`5.4 ms` per full frame) and picked up host scheduling jitter (up to `37 ms` late on a loaded host). The exposure midpoint now comes from the device clock (`10 ns` ticks, `+50…70 ppm` drift tracked, see [device_clock.hpp](include/autoaim/device_clock.hpp)) and is independent of host load. The transfer latency is estimated from the payload by default and can be overridden with `camera.transfer_latency_us`; `AUTOAIM_CAMERA_TS_STATS=<seconds>` prints the old-vs-new stamp distribution and clock drift.
+
 ### Real-time `1920×1080` telemetry dashboard (`--dashboard`)
 
 For quantitative tuning on bench clips without external plotting scripts, `include/autoaim/dashboard.hpp` and `src/dashboard.cpp` compose a live `1920×1080` dual-pane frame:
@@ -181,22 +192,22 @@ On the heaviest clip (`042304`) total CPU time did not grow either (user `6.24 �
 
 ![12 real recordings: detection recovery and per-frame latency](docs/charts/video_regression.svg)
 
-Weighted average across all **16,985 frames** is **0.46 ms/frame** (**0.49 ms/frame** across the 11 active target recordings, **15,606 frames**). Detections remain bit-identical before and after memory/DNN optimizations:
+This release averages **0.37 ms/frame** over all **16,985 frames** (v1.0.0: `0.46 ms/frame`) with a p99 of **1.89 ms**. Detection, tracking and prediction error stayed identical through every optimization; the latency column below is this release (3 interleaved runs, per-frame median):
 
-| Recording | Frames | Detected (`2L / 1L / 0L`) | Tracking | Range (m) | 150 ms Pred Error | Avg / Max Latency |
+| Recording | Frames | Detected (`2L / 1L / 0L`) | Tracking | Range (m) | 150 ms Pred Error | Avg / p99 Latency |
 |---|---:|---:|---:|---:|---:|---:|
-| `rec_20261206_134758.avi` | 1515 | `99.08% (1440/61/0)` | `99.60%` | `0.47 ~ 1.16` | `11.26 cm / 215.44 px` | `0.50 ms / 10.38 ms` |
-| `rec_20261206_134844.avi` | 1813 | `100.00% (1805/8/0)` | `99.89%` | `0.86 ~ 1.56` | `14.64 cm / 180.58 px` | `0.30 ms / 6.09 ms` |
-| `rec_20261206_134933.avi` | 2959 | `95.78% (2762/72/0)` | `96.08%` | `1.05 ~ 2.49` | `29.52 cm / 191.42 px` | `0.27 ms / 3.85 ms` |
-| `rec_20261206_125250.avi` | 1239 | `96.61% (754/443/0)` | `95.40%` | `0.63 ~ 0.91` | `1.71 cm / 21.54 px` | `0.49 ms / 5.49 ms` |
-| `rec_20261206_050359.avi` | 1179 | `97.12% (348/797/0)` | `97.12%` | `0.56 ~ 0.73` | `1.96 cm / 44.01 px` | `0.56 ms / 7.43 ms` |
-| `rec_20261206_050426.avi` | 520 | `100.00% (334/184/2)` | `99.62%` | `0.75 ~ 1.09` | `2.77 cm / 16.78 px` | `0.55 ms / 6.36 ms` |
-| `rec_20261206_050328.avi` | 1342 | `90.69% (1208/9/0)` | `88.38%` | `0.36 ~ 0.86` | `0.86 cm / 12.11 px` | `0.75 ms / 5.94 ms` |
-| `rec_20261206_042156.avi` | 1392 | `99.21% (813/567/1)` | `99.57%` | `0.81 ~ 1.04` | `7.18 cm / 34.23 px` | `0.44 ms / 7.24 ms` |
-| `rec_20261206_042235.avi` | 991 | `100.00% (989/2/0)` | `99.80%` | `0.43 ~ 1.43` | `1.40 cm / 29.89 px` | `0.37 ms / 3.71 ms` |
-| `rec_20261206_042304.avi` | 1466 | `87.04% (722/554/0)` | `87.38%` | `0.64 ~ 1.09` | `5.39 cm / 41.90 px` | `0.94 ms / 4.45 ms` |
-| **`rec_20261206_042352.avi` (lights-off neg)** | **1379** | **`0.00% (0/0/0)`** | **`0.00%`** | `N/A` | **`0 FP`** | **`0.10 ms / 2.61 ms`** |
-| `rec_20261206_160645.avi` | 1190 | `99.08% (1034/145/0)` | `99.50%` | `0.49 ~ 0.92` | `8.90 cm / 135.56 px` | `0.48 ms / 4.82 ms` |
+| `rec_20261206_134758.avi` | 1515 | `99.08% (1440/61/0)` | `99.60%` | `0.47 ~ 1.16` | `11.26 cm / 215.44 px` | `0.42 ms / 1.97 ms` |
+| `rec_20261206_134844.avi` | 1813 | `100.00% (1805/8/0)` | `99.89%` | `0.86 ~ 1.56` | `14.64 cm / 180.58 px` | `0.28 ms / 0.42 ms` |
+| `rec_20261206_134933.avi` | 2959 | `95.78% (2762/72/0)` | `96.08%` | `1.05 ~ 2.49` | `29.52 cm / 191.42 px` | `0.22 ms / 1.28 ms` |
+| `rec_20261206_125250.avi` | 1239 | `96.61% (754/443/0)` | `95.40%` | `0.63 ~ 0.91` | `1.71 cm / 21.54 px` | `0.41 ms / 1.87 ms` |
+| `rec_20261206_050359.avi` | 1179 | `97.12% (348/797/0)` | `97.12%` | `0.56 ~ 0.73` | `1.96 cm / 44.01 px` | `0.47 ms / 2.08 ms` |
+| `rec_20261206_050426.avi` | 520 | `100.00% (334/184/2)` | `99.62%` | `0.75 ~ 1.09` | `2.77 cm / 16.78 px` | `0.42 ms / 3.00 ms` |
+| `rec_20261206_050328.avi` | 1342 | `90.69% (1208/9/0)` | `88.38%` | `0.36 ~ 0.86` | `0.86 cm / 12.11 px` | `0.57 ms / 2.11 ms` |
+| `rec_20261206_042156.avi` | 1392 | `99.21% (813/567/1)` | `99.57%` | `0.81 ~ 1.04` | `7.18 cm / 34.23 px` | `0.41 ms / 1.60 ms` |
+| `rec_20261206_042235.avi` | 991 | `100.00% (989/2/0)` | `99.80%` | `0.43 ~ 1.43` | `1.40 cm / 29.89 px` | `0.36 ms / 0.74 ms` |
+| `rec_20261206_042304.avi` | 1466 | `87.04% (722/554/0)` | `87.38%` | `0.64 ~ 1.09` | `5.39 cm / 41.90 px` | `0.60 ms / 2.28 ms` |
+| **`rec_20261206_042352.avi` (lights-off neg)** | **1379** | **`0.00% (0/0/0)`** | **`0.00%`** | `N/A` | **`0 FP`** | **`0.10 ms / 0.17 ms`** |
+| `rec_20261206_160645.avi` | 1190 | `99.08% (1034/145/0)` | `99.50%` | `0.49 ~ 0.92` | `8.90 cm / 135.56 px` | `0.44 ms / 1.78 ms` |
 
 ### Offline images & 13-case synthetic benchmark (`--benchmark`)
 
@@ -215,7 +226,7 @@ rm_vision_aim/
 ├── LICENSE                              # MIT License
 ├── README.md · README.zh-CN.md          # Bilingual project guide & measured benchmarks
 │
-├── include/autoaim/                     # Public headers (config, detector, pose, tracker, pipeline, mvs_camera, dashboard)
+├── include/autoaim/                     # Public headers (config, detector, pose, tracker, pipeline, mvs_camera, device_clock, dashboard)
 ├── src/                                 # Core implementations + main.cpp (plate_test) + headless_main.cpp (plate_headless)
 │                                        #   pipeline.cpp: the one-frame chain both binaries share (detect → PnP → rescue → EKF)
 ├── tests/autoaim_tests.cpp              # Unit tests (ctest), incl. parallel-vs-sequential fallback equivalence
@@ -236,7 +247,7 @@ rm_vision_aim/
 │   ├── TESTING.md                       # Acceptance gates, memory audit & full baseline table
 │   ├── assets/                          # logo.svg, dashboard_opt_preview.jpg
 │   ├── diagrams/                        # pipeline.svg
-│   └── charts/                          # latency_memory.svg, video_regression.svg
+│   └── charts/                          # latency_memory.svg, video_regression.svg, tail_latency.svg
 │
 ├── data/
 │   ├── images/                          # Tracked offline baseline images (plate4_blue_on.jpg, plate4_off.jpg)
@@ -274,11 +285,14 @@ Memory stays constant at **~28–35 MB** (`match_hist_` adds ~3 KB). Update four
 2. Scale frame-count tracker hysteresis so 2 frames no longer equal `12 ms`: enable time-based gating (`tracking_thres_time: 0.04` or raise `tracking_thres: 2 → 6`) and raise `lost_grace_frames: 4 → 14` (~85 ms coasting).
 3. Raise `detector.digit_only_max_streak: 15 → 45` (~0.27 s `0L+D` coast cap).
 4. Optional USB/driver safety margin: bump `MV_CC_SetImageNodeNum` from `2` to `3` in `src/mvs_camera.cpp` (+1.5–4.7 MB).
+5. The fallback search uses the OpenCV thread pool by default (`detector.fallback_threads: 0`); on a small robot PC, or to leave CPU for other processes, set `2`–`4`, or `1` for strictly sequential search. Detections are the same either way.
+6. After changing the robot PC or USB controller, re-measure the transfer latency as described in [PR #1](https://github.com/Kisketch/rm_vision_aim/pull/1) and set `camera.transfer_latency_us` (default `-1` estimates it from the payload, with a coefficient measured under VMware USB3 passthrough).
 
 ## Limitations and open problems
 
-- **Recorded field data is 47.49 Hz.** All 12 videos were captured on the Hikrobot `MV-CS016-10UC` at `47.49 Hz`. Latency (`0.46 ms` weighted avg) and constant-memory scaling give wide `165 Hz` headroom (`6.06 ms` budget), but live `165 Hz` footage from the robot turret is still pending.
+- **Recorded field data is 47.49 Hz.** All 12 videos were captured on the Hikrobot `MV-CS016-10UC` at `47.49 Hz`. Mean `0.37 ms`, p99 `1.89 ms`, a `4.78 ms` worst frame and constant memory all fit the `6.06 ms` `165 Hz` budget, but live `165 Hz` footage from the robot turret is still pending.
 - **Vision & state-estimation core only.** This repository focuses on detection, `TinyOnnxMlp` classification, IPPE pose estimation, 13-state EKF prediction, and live HUD telemetry. Gimbal serial protocols, MCU timestamp SLERP, and aerodynamic bullet-drop solvers are outside its current scope.
+- **Camera transfer-latency coefficient comes from a VM USB3 passthrough.** `3.5 ns/B` (~`5.4 ms` per full frame) may be lower on a native USB3 host (~`4.1 ms`); the payload-independent fixed part cannot be measured without a clock latch and is not included. `plate_test` still has no `SIGINT` handler, so Ctrl-C kills it outright (`plate_headless` exits cleanly).
 - **Single class & plate configuration validated on video.** All offline recordings test Blue `#4` small armor plates (with `armors_num: 1` tuned in `config/blue_plate4.yaml`); switching to full-robot 4-plate spinning (`armors_num: 4`, `obs_freeze_scale: 1.0`), large Hero plates, or Red enemies (`enemy_color: "red"`) requires toggling the config keys noted in `config/blue_plate4.yaml`.
 
 ## Documentation

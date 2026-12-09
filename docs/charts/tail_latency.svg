@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="506" viewBox="0 0 920 506" font-family="'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Tail latency of this release vs v1.0.0 on 12 recordings (16,985 frames)</title>
+  <rect width="920" height="506" fill="#0f172a"/>
+  <text x="24.0" y="30.0" font-size="17" fill="#e2e8f0" text-anchor="start" font-weight="bold">Tail latency: this release vs v1.0.0 (12 real recordings, 16,985 frames)</text>
+  <text x="24.0" y="50.0" font-size="11.5" fill="#94a3b8" text-anchor="start">Parallel speculative fallback search + ROI-miss memo + exact hot-path fixes · detections, 3D poses and 150 ms predictions unchanged on every frame</text>
+  <rect x="24" y="66" width="206" height="74" rx="8" fill="#1e293b"/>
+  <text x="38.0" y="87.0" font-size="11" fill="#94a3b8" text-anchor="start">p99 frame latency</text>
+  <text x="38.0" y="114.0" font-size="22" fill="#f1f5f9" text-anchor="start" font-weight="600">1.89 ms</text>
+  <text x="38.0" y="132.0" font-size="10.5" fill="#53c556" text-anchor="start">▼ 49%  vs 3.73 ms</text>
+  <rect x="246" y="66" width="206" height="74" rx="8" fill="#1e293b"/>
+  <text x="260.0" y="87.0" font-size="11" fill="#94a3b8" text-anchor="start">Worst frame (165 Hz budget 6.06 ms)</text>
+  <text x="260.0" y="114.0" font-size="22" fill="#f1f5f9" text-anchor="start" font-weight="600">4.78 ms</text>
+  <text x="260.0" y="132.0" font-size="10.5" fill="#53c556" text-anchor="start">▼ 55%  vs 10.74 ms</text>
+  <rect x="468" y="66" width="206" height="74" rx="8" fill="#1e293b"/>
+  <text x="482.0" y="87.0" font-size="11" fill="#94a3b8" text-anchor="start">Frames over 2 ms</text>
+  <text x="482.0" y="114.0" font-size="22" fill="#f1f5f9" text-anchor="start" font-weight="600">129</text>
+  <text x="482.0" y="132.0" font-size="10.5" fill="#53c556" text-anchor="start">▼ 81%  vs 680</text>
+  <rect x="690" y="66" width="206" height="74" rx="8" fill="#1e293b"/>
+  <text x="704.0" y="87.0" font-size="11" fill="#94a3b8" text-anchor="start">Detection output changes</text>
+  <text x="704.0" y="114.0" font-size="22" fill="#f1f5f9" text-anchor="start" font-weight="600">0 of 16,985</text>
+  <text x="704.0" y="132.0" font-size="10.5" fill="#94a3b8" text-anchor="start">identical frame for frame</text>
+  <circle cx="30.0" cy="162.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <text x="41.0" y="166.0" font-size="11" fill="#94a3b8" text-anchor="start">v1.0.0 (previous release)</text>
+  <circle cx="216.0" cy="162.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="227.0" y="166.0" font-size="11" fill="#94a3b8" text-anchor="start">This release</text>
+  <text x="24.0" y="196.0" font-size="13" fill="#e2e8f0" text-anchor="start" font-weight="bold">Frame latency percentiles, all frames (ms)</text>
+  <line x1="96.0" y1="224.0" x2="96.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="96.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">0</text>
+  <line x1="142.0" y1="224.0" x2="142.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="142.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">2</text>
+  <line x1="188.0" y1="224.0" x2="188.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="188.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">4</text>
+  <line x1="234.0" y1="224.0" x2="234.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="234.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">6</text>
+  <line x1="280.0" y1="224.0" x2="280.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="280.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">8</text>
+  <line x1="326.0" y1="224.0" x2="326.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="326.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">10</text>
+  <line x1="372.0" y1="224.0" x2="372.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="372.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">12</text>
+  <line x1="96" y1="414" x2="372" y2="414" stroke="#334155" stroke-width="1"/>
+  <line x1="235.4" y1="220.0" x2="235.4" y2="414" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="239.4" y="218.0" font-size="10" fill="#e2e8f0" text-anchor="start">165 Hz budget 6.06 ms</text>
+  <text x="84.0" y="240.0" font-size="11" fill="#94a3b8" text-anchor="end">p50</text>
+  <line x1="103.6" y1="236.0" x2="103.7" y2="236.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="103.7" cy="236.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="103.6" cy="236.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="446.0" y="240.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">0.34 → 0.33</text>
+  <text x="84.0" y="272.0" font-size="11" fill="#94a3b8" text-anchor="end">p90</text>
+  <line x1="107.5" y1="268.0" x2="108.9" y2="268.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="108.9" cy="268.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="107.5" cy="268.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="446.0" y="272.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">0.56 → 0.50</text>
+  <text x="84.0" y="304.0" font-size="11" fill="#94a3b8" text-anchor="end">p95</text>
+  <line x1="111.3" y1="300.0" x2="123.6" y2="300.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="123.6" cy="300.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="111.3" cy="300.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="446.0" y="304.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">1.20 → 0.67</text>
+  <text x="84.0" y="336.0" font-size="11" fill="#94a3b8" text-anchor="end">p99</text>
+  <line x1="139.5" y1="332.0" x2="181.9" y2="332.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="181.9" cy="332.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="139.5" cy="332.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="446.0" y="336.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">3.73 → 1.89</text>
+  <text x="84.0" y="368.0" font-size="11" fill="#94a3b8" text-anchor="end">p99.9</text>
+  <line x1="167.9" y1="364.0" x2="235.4" y2="364.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="235.4" cy="364.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="167.9" cy="364.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="446.0" y="368.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">6.06 → 3.12</text>
+  <text x="84.0" y="400.0" font-size="11" fill="#94a3b8" text-anchor="end">worst frame</text>
+  <line x1="205.9" y1="396.0" x2="343.0" y2="396.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="343.0" cy="396.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="205.9" cy="396.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="446.0" y="400.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">10.74 → 4.78</text>
+  <text x="470.0" y="196.0" font-size="13" fill="#e2e8f0" text-anchor="start" font-weight="bold">p99 latency per recording (ms)</text>
+  <line x1="596.0" y1="220.0" x2="596.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="596.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">0</text>
+  <line x1="626.0" y1="220.0" x2="626.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="626.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">1</text>
+  <line x1="656.0" y1="220.0" x2="656.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="656.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">2</text>
+  <line x1="686.0" y1="220.0" x2="686.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="686.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">3</text>
+  <line x1="716.0" y1="220.0" x2="716.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="716.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">4</text>
+  <line x1="746.0" y1="220.0" x2="746.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="746.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">5</text>
+  <line x1="776.0" y1="220.0" x2="776.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="776.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">6</text>
+  <line x1="806.0" y1="220.0" x2="806.0" y2="414" stroke="#1e293b" stroke-width="1"/>
+  <text x="806.0" y="430.0" font-size="10" fill="#94a3b8" text-anchor="middle">7</text>
+  <line x1="596" y1="414" x2="806" y2="414" stroke="#334155" stroke-width="1"/>
+  <line x1="777.8" y1="216.0" x2="777.8" y2="414" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="781.8" y="214.0" font-size="10" fill="#e2e8f0" text-anchor="start">165 Hz budget 6.06 ms</text>
+  <text x="584.0" y="236.0" font-size="10" fill="#94a3b8" text-anchor="end">050426</text>
+  <line x1="686.0" y1="232.0" x2="781.4" y2="232.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="781.4" cy="232.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="686.0" cy="232.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="236.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">6.18 → 3.00</text>
+  <text x="584.0" y="252.0" font-size="10" fill="#94a3b8" text-anchor="end">050328</text>
+  <line x1="659.3" y1="248.0" x2="733.4" y2="248.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="733.4" cy="248.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="659.3" cy="248.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="252.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">4.58 → 2.11</text>
+  <text x="584.0" y="268.0" font-size="10" fill="#94a3b8" text-anchor="end">125250</text>
+  <line x1="652.1" y1="264.0" x2="717.5" y2="264.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="717.5" cy="264.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="652.1" cy="264.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="268.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">4.05 → 1.87</text>
+  <text x="584.0" y="284.0" font-size="10" fill="#94a3b8" text-anchor="end">050359</text>
+  <line x1="658.4" y1="280.0" x2="714.5" y2="280.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="714.5" cy="280.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="658.4" cy="280.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="284.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">3.95 → 2.08</text>
+  <text x="584.0" y="300.0" font-size="10" fill="#94a3b8" text-anchor="end">042304</text>
+  <line x1="664.4" y1="296.0" x2="713.3" y2="296.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="713.3" cy="296.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="664.4" cy="296.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="300.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">3.91 → 2.28</text>
+  <text x="584.0" y="316.0" font-size="10" fill="#94a3b8" text-anchor="end">160645</text>
+  <line x1="649.4" y1="312.0" x2="696.2" y2="312.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="696.2" cy="312.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="649.4" cy="312.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="316.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">3.34 → 1.78</text>
+  <text x="584.0" y="332.0" font-size="10" fill="#94a3b8" text-anchor="end">134758</text>
+  <line x1="655.1" y1="328.0" x2="696.2" y2="328.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="696.2" cy="328.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="655.1" cy="328.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="332.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">3.34 → 1.97</text>
+  <text x="584.0" y="348.0" font-size="10" fill="#94a3b8" text-anchor="end">042156</text>
+  <line x1="644.0" y1="344.0" x2="693.2" y2="344.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="693.2" cy="344.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="644.0" cy="344.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="348.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">3.24 → 1.60</text>
+  <text x="584.0" y="364.0" font-size="10" fill="#94a3b8" text-anchor="end">134933</text>
+  <line x1="634.4" y1="360.0" x2="677.0" y2="360.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="677.0" cy="360.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="634.4" cy="360.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="364.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">2.70 → 1.28</text>
+  <text x="584.0" y="380.0" font-size="10" fill="#94a3b8" text-anchor="end">042235</text>
+  <line x1="618.2" y1="376.0" x2="617.3" y2="376.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="617.3" cy="376.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="618.2" cy="376.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="380.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">0.71 → 0.74</text>
+  <text x="584.0" y="396.0" font-size="10" fill="#94a3b8" text-anchor="end">134844</text>
+  <line x1="608.6" y1="392.0" x2="609.2" y2="392.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="609.2" cy="392.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="608.6" cy="392.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="396.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">0.44 → 0.42</text>
+  <text x="584.0" y="412.0" font-size="10" fill="#94a3b8" text-anchor="end">042352 (lights off)</text>
+  <line x1="601.1" y1="408.0" x2="600.5" y2="408.0" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="600.5" cy="408.0" r="5" fill="#1757ac" stroke="#0f172a" stroke-width="2"/>
+  <circle cx="601.1" cy="408.0" r="5" fill="#84b9f3" stroke="#0f172a" stroke-width="2"/>
+  <text x="896.0" y="412.0" font-size="10.5" fill="#e2e8f0" text-anchor="end">0.15 → 0.17</text>
+  <line x1="24" y1="452" x2="896" y2="452" stroke="#1e293b" stroke-width="1"/>
+  <text x="24.0" y="472.0" font-size="10.5" fill="#94a3b8" text-anchor="start">Per-frame detect + PnP + EKF time, median of 3 interleaved runs per recording · Intel Core Ultra 9 275HX, OpenCV 4.5.4, Release -O3</text>
+  <text x="24.0" y="490.0" font-size="10.5" fill="#94a3b8" text-anchor="start">Reproduce: scripts/run_video_regression.sh (per-frame CSV) + scripts/regression_report.py BASE_DIR NEW_DIR · full table in docs/TESTING.md</text>
+</svg>
