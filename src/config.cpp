@@ -84,6 +84,7 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(cam, "gain_db", c.camera.gain_db);
     get(cam, "balance_white_auto", c.camera.balance_white_auto);
     get(cam, "frame_rate", c.camera.frame_rate);
+    get(cam, "transfer_latency_us", c.camera.transfer_latency_us);
 
     Section d(fs, "detector");
     std::string color = "blue";
@@ -231,6 +232,8 @@ std::vector<std::string> Config::validate() const {
     need(camera.exposure_us > 0, "camera.exposure_us must be > 0");
     need(camera.gain_db >= 0.0 && camera.gain_db <= 24.0, "camera.gain_db must be in [0, 24]");
     need(camera.frame_rate > 0, "camera.frame_rate must be > 0");
+    need(camera.transfer_latency_us < 100000.0,
+         "camera.transfer_latency_us must be < 100000 (negative = estimate)");
     need(detector.channel_diff_threshold >= 0 && detector.channel_diff_threshold < 255,
          "detector.channel_diff_threshold must be in [0, 255)");
     need(detector.classify_threshold >= 0 && detector.classify_threshold <= 1,

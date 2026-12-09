@@ -12,6 +12,7 @@ camera:
    gain_db: 14.0
    balance_white_auto: "Off"
    frame_rate: 47.5
+   transfer_latency_us: -1   # exposure end -> frame on host; -1 = estimate from payload (~5.4 ms full frame)
 
 detector:
    enemy_color: "blue"
