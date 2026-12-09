@@ -229,7 +229,8 @@ rm_vision_aim/
 ├── include/autoaim/                     # Public headers (config, detector, pose, tracker, pipeline, mvs_camera, device_clock, dashboard)
 ├── src/                                 # Core implementations + main.cpp (plate_test) + headless_main.cpp (plate_headless)
 │                                        #   pipeline.cpp: the one-frame chain both binaries share (detect → PnP → rescue → EKF)
-├── tests/autoaim_tests.cpp              # Unit tests (ctest), incl. parallel-vs-sequential fallback equivalence
+├── tests/                               # ctest: autoaim_tests (incl. parallel-vs-sequential fallback equivalence), device_clock_tests
+├── tools/camera/camera_ts_probe.cpp     # Live camera: timestamp latch point and transfer-latency measurement (needs SDK)
 ├── config/
 │   └── blue_plate4.yaml                 # Measured 6 mm intrinsics, Blue #4 geometry, single-plate EKF tuning
 ├── model/
@@ -241,7 +242,8 @@ rm_vision_aim/
 │   ├── run_video_regression.sh          # Batch regression runner across all rec_*.avi clips (optional per-frame CSV)
 │   ├── regression_report.py             # Summaries, frame-by-frame run diffs, gate against the golden file
 │   ├── regression_golden.csv            # Frozen per-video detection / tracking / 150 ms error baseline
-│   └── check_video_regression.sh        # ctest entry for the video regression gate
+│   ├── check_video_regression.sh        # ctest entry for the video regression gate
+│   └── camera_unplug_test.sh            # Live camera: unplug / reconnect and Ctrl-C-while-reconnecting checks
 ├── docs/
 │   ├── REPRODUCE.md                     # End-to-end reproduction, calibration & 165 Hz migration guide
 │   ├── TESTING.md                       # Acceptance gates, memory audit & full baseline table
@@ -286,7 +288,7 @@ Memory stays constant at **~28–35 MB** (`match_hist_` adds ~3 KB). Update four
 3. Raise `detector.digit_only_max_streak: 15 → 45` (~0.27 s `0L+D` coast cap).
 4. Optional USB/driver safety margin: bump `MV_CC_SetImageNodeNum` from `2` to `3` in `src/mvs_camera.cpp` (+1.5–4.7 MB).
 5. The fallback search uses the OpenCV thread pool by default (`detector.fallback_threads: 0`); on a small robot PC, or to leave CPU for other processes, set `2`–`4`, or `1` for strictly sequential search. Detections are the same either way.
-6. After changing the robot PC or USB controller, re-measure the transfer latency as described in [PR #1](https://github.com/Kisketch/rm_vision_aim/pull/1) and set `camera.transfer_latency_us` (default `-1` estimates it from the payload, with a coefficient measured under VMware USB3 passthrough).
+6. After changing the robot PC or USB controller, re-measure the transfer latency with `./build/camera_ts_probe` and set `camera.transfer_latency_us` (default `-1` estimates it from the payload, with a coefficient measured under VMware USB3 passthrough); check unplug recovery with `./scripts/camera_unplug_test.sh reconnect`. See [docs/TESTING.md](docs/TESTING.md) section 5.
 
 ## Limitations and open problems
 
@@ -298,7 +300,7 @@ Memory stays constant at **~28–35 MB** (`match_hist_` adds ~3 KB). Update four
 ## Documentation
 
 - [`docs/REPRODUCE.md`](docs/REPRODUCE.md) — step-by-step environment setup, measured calibration parameters, dataset recovery, HUD regeneration, and `165 Hz` migration details.
-- [`docs/TESTING.md`](docs/TESTING.md) — static image gates, 13-case synthetic `--benchmark` expectations, `ldd` / `VmHWM` memory audit commands, and complete 12-video reference table.
+- [`docs/TESTING.md`](docs/TESTING.md) (Chinese) — one-line test commands, static image gates, 13-case synthetic `--benchmark` expectations, `ldd` / `VmHWM` memory audit commands, the complete 12-video reference table, and live-camera procedures for unplug recovery, exposure stamps and transfer latency.
 - [`scripts/download_dataset.sh`](scripts/download_dataset.sh) & [`scripts/run_video_regression.sh`](scripts/run_video_regression.sh) — automated Release `v1.0.0` asset fetcher (with SHA-256 checks) and sequential 12-clip regression harness.
 - [`scripts/regression_report.py`](scripts/regression_report.py) — per-video summaries from per-frame CSVs (incl. p50/p95/p99 and classifier calls per frame), frame-by-frame comparison of two runs, and the regression gate against [`scripts/regression_golden.csv`](scripts/regression_golden.csv).
 

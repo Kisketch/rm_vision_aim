@@ -1,6 +1,80 @@
 # 测试与验收指南（TESTING）
 
-本文档提供离线与实机全链路测试流程及各模块通过标准。建议每次修改算法或配置后按顺序完成 0~4 步回归。
+本文档提供离线与实机全链路测试流程及各模块通过标准。建议每次修改算法或配置后按顺序完成 0~4 步回归；接上相机后再做第 5 节的实机测试。
+
+---
+
+## 快速命令一览
+
+以下命令都在**仓库根目录**下执行，可直接复制运行（编译方法见 [README](../README.zh-CN.md#快速上手)）。
+
+```bash
+# 一键全部测试：单元测试 + 时钟同步 + 无界面自检 + 12 段录像回归闸门（约 40 秒）
+cd build && ctest --output-on-failure; cd ..
+```
+
+```bash
+# 只跑快速测试（跳过录像回归，约 0.2 秒）
+cd build && ctest -E video_regression --output-on-failure; cd ..
+```
+
+```bash
+# 只跑录像回归闸门（对照冻结基准判定是否退步）
+cd build && ctest -L video --output-on-failure; cd ..
+```
+
+```bash
+# 录像回归逐段详细表格（检出/追踪率、预测误差、p95/p99），逐帧结果导出到 outputs/run_new
+./scripts/run_video_regression.sh ./build/plate_test config/blue_plate4.yaml outputs/run_new && python3 scripts/regression_report.py outputs/run_new --golden scripts/regression_golden.csv
+```
+
+```bash
+# 改代码前后逐帧对比：改前导出到 outputs/run_old，改后导出到 outputs/run_new，再执行
+python3 scripts/regression_report.py outputs/run_old outputs/run_new
+```
+
+```bash
+# 单元测试（逐项 PASS/FAIL）与相机时钟同步离线测试
+./build/autoaim_tests && ./build/device_clock_tests
+```
+
+```bash
+# 无界面自检 + 峰值内存
+/usr/bin/time -v ./build/plate_headless --config config/blue_plate4.yaml --self-test
+```
+
+```bash
+# 13 项极端合成用例 + EKF 预测基准
+./build/plate_test --config config/blue_plate4.yaml --benchmark
+```
+
+```bash
+# 两张静态样图（亮灯图应检出 #4，灭灯图应 0 检出）
+./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_blue_on.jpg --no-gui
+./build/plate_test --config config/blue_plate4.yaml --image data/images/plate4_off.jpg --no-gui
+```
+
+**需要接上相机**（第 5 节）：
+
+```bash
+# 拔插重连测试（按提示拔线、插回）
+./scripts/camera_unplug_test.sh reconnect
+```
+
+```bash
+# 重连过程中 Ctrl-C 能否 1 秒内正常退出（按提示拔线，测完再插回）
+./scripts/camera_unplug_test.sh sigint
+```
+
+```bash
+# 时间戳探针：确认打戳时机，重测 camera.transfer_latency_us（约 30 秒，结束后恢复相机设置）
+./build/camera_ts_probe
+```
+
+```bash
+# 实机运行并每 10 秒打印一次时间戳统计
+AUTOAIM_CAMERA_TS_STATS=10 ./build/plate_headless --config config/blue_plate4.yaml
+```
 
 ---
 
@@ -8,13 +82,14 @@
 
 ```bash
 cmake --build build -j"$(nproc)"
-(cd build && ctest --output-on-failure)            # unit + headless_self_test (+ video_regression)
+(cd build && ctest --output-on-failure)            # unit + device_clock + headless_self_test (+ video_regression)
 (cd build && ctest -L video --output-on-failure)   # 只跑录像回归闸门
 ```
 
 | ctest 名称 | 内容 | 通过标准 |
 | :--- | :--- | :--- |
 | `unit` | `tests/autoaim_tests.cpp`：正负样图、空帧/非法帧、**并行兜底与串行逐位一致**、分类器多线程一致性、`Pipeline` 进入 TRACKING 并启用 ROI、配置未知键告警与校验 | 6/6 通过 |
+| `device_clock` | `tests/device_clock_tests.cpp`：模拟相机（±150 ppm 时钟漂移 × 30 µs / 3 ms 主机抖动、+20 ms 时钟跳变、learn=false、非 10 的幂计数频率、全零时间戳）检验设备时钟到 `steady_clock` 的映射；不需要相机与 SDK | 曝光起点误差空闲 `< 0.2 ms`、重负载 `< 1.5 ms`，跳变后 `4 s` 内重新锚定 |
 | `headless_self_test` | `plate_headless --self-test` | `fp=0` 且有检出 |
 | `video_regression` | 回放 `data/videos/rec_*.avi`（或 `VIDEO_DIR=...`）并对照 `scripts/regression_golden.csv` | 见第 4 节；无录像时自动跳过 |
 
@@ -130,13 +205,15 @@ python3 scripts/regression_report.py outputs/run_old outputs/run_new
 
 ## 5. 实机相机联调测试
 
-连接海康工业相机后执行：
+需要连接海康工业相机（当前在 `MV-CS016-10UC`、序列号 `DA5116152` 上验证）。相机同一时刻只能被一个程序独占打开：运行下面任一项之前，先退出其他正在使用相机的 `plate_test` / `plate_headless` / `camera_ts_probe`。
+
+### 5.1 联调运行
 
 ```bash
 # 带界面调试（显示目标框、28x28 二值数字、EKF 预测箭头）
 ./build/plate_test --config config/blue_plate4.yaml
 
-# 无界面实车运行时（纯命令行输出）
+# 无界面实车运行时（纯命令行输出；Ctrl-C 正常退出）
 ./build/plate_headless --config config/blue_plate4.yaml
 ```
 
@@ -146,5 +223,86 @@ GUI 快捷键：
 - `m`：开关二值掩码调试窗口
 - `o`：开关动态 ROI 预测搜索
 - `[` / `]`：步进调整蓝/红通道差阈值 `±5`
+- `-` / `=`：曝光 `∓500 µs`；`,` / `.`：增益 `∓2 dB`（相机重连后会自动恢复调过的值）
+- `c`：切换敌方颜色（红/蓝）；`u`：开关"未分类兜底"模式
 - `r`：重置 EKF 状态与膨胀系数
-- `q` / `ESC`：安全退出
+- `q` / `ESC`：安全退出（相机掉线重连期间同样有效）
+
+### 5.2 拔插重连测试（`scripts/camera_unplug_test.sh`）
+
+脚本在后台启动 `plate_headless`，读取它的日志，提示你拔线、插回，并自动判定结果：
+
+```bash
+# A. 掉线检测 + 自动重连 + 恢复取流
+./scripts/camera_unplug_test.sh reconnect
+
+# B. 重连等待期间 SIGINT：必须 1 秒内以退出码 0 结束（测完再把线插回）
+./scripts/camera_unplug_test.sh sigint
+```
+
+通过标准（脚本最后打印 `PASS` 并返回 0）：
+- 拔线后日志出现 `[MvsCamera] camera <序列号> lost: ...`；
+- `reconnect`：插回后出现 `reconnected to <序列号> after ...`，且随后的 `[MvsCamera ts]` 统计行帧数大于 0（确实恢复取流），最后 Ctrl-C 退出码为 `0`；
+- `sigint`：拔线 `SIGINT_AFTER` 秒（默认 3 秒）后发送 SIGINT，`1 s` 内退出且退出码为 `0`。
+
+可调环境变量：`WAIT_TIMEOUT`（每次等待拔线/插回的秒数，默认 120）、`SIGINT_AFTER`、`AUTOAIM_CAMERA_TS_STATS`（默认 10）。第 2、3 个参数可指定程序和配置文件：`./scripts/camera_unplug_test.sh reconnect ./build/plate_headless config/blue_plate4.yaml`。完整日志路径在结束时打印。
+
+参考实测（2026-12-09）：拔线后 `0.2 s` 内检测到；按 `0.25 → 0.5 → 1 → 2 s` 退避重试，离线 `32 s`、第 18 次尝试重连成功，插回约 `1 s` 恢复 `47.5 fps` 满帧率；重连等待中 SIGINT `130 ms` 退出。`plate_test` 没有 SIGINT 处理器，所以此测试针对 `plate_headless`。
+
+### 5.3 曝光时间戳统计（`AUTOAIM_CAMERA_TS_STATS`）
+
+```bash
+AUTOAIM_CAMERA_TS_STATS=10 ./build/plate_headless --config config/blue_plate4.yaml
+```
+
+每 10 秒在标准错误输出一行，退出时再打印全程汇总：
+
+```text
+[MvsCamera ts] 10.0 s, 476 frames | old-new ms: min 5.443 p10 5.443 p50 5.468 p90 5.530 p99 5.719 max 6.484 | host jitter ms: p50 0.024 p99 0.276 max 1.041 | transfer 5.443 ms | floor drift +57.7 ppm | tick 10 ns | reanchors 0
+```
+
+判读：
+- `old-new`：旧时间戳（主机到达时刻 − 曝光/2）比新时间戳晚多少。最小值应等于 `transfer`（传输延迟），其余部分是主机侧抖动；
+- `host jitter`：帧在主机侧的额外延迟，空闲时 p50 约 `0.02 ms`，有编译等并行负载时单帧可到数十毫秒，新时间戳不受其影响；
+- `floor drift`：设备时钟相对 `steady_clock` 的漂移，本相机约 `+50…70 ppm`；
+- `tick` 应为 `10 ns`；`reanchors` 正常为 `0`（时钟跳变时才会增加）。
+
+### 5.4 传输延迟测量（`camera_ts_probe`）
+
+更换车载电脑、USB 控制器或相机后运行，结果写入 `camera.transfer_latency_us`：
+
+```bash
+./build/camera_ts_probe              # 默认第 0 台相机、每档 160 帧
+./build/camera_ts_probe --device 1 --frames 240
+```
+
+原理：(主机到达时刻 − 设备时间) 的下包络 = 常数 + 曝光（若在曝光开始打戳）+ 与载荷成正比的读出和传输时间。探针依次改变曝光（2.5 → 20 → 2.5 ms）和画面高度（全高 → 1/2 → 1/4 → 全高），由包络的跳变得出打戳时机与每字节耗时。它还会列出相机的时间戳相关节点（计数频率、时钟锁存命令是否支持）。探针会临时修改高度、曝光、帧率、触发和自动曝光，**退出前全部恢复为原值**；只有 SDK 可用时才编译这个程序。
+
+参考实测（2026-12-09，`MV-CS016-10UC`，VMware USB3 直通）：
+
+```text
+[3] Results
+  exposure +17.5 ms moved the envelope by +17.54 ms -> timestamp latched at EXPOSURE START
+  readout + transfer: 3.65 ns/B -> 5.68 ms for a full 1555200 B frame
+  MvsCamera default estimate (3.5 ns/B): 5.44 ms
+  -> config: camera.transfer_latency_us: 5678
+```
+
+判读：第一行必须是 `EXPOSURE START`（`MvsCamera` 的曝光中点推算依赖这一点）；若显示 `unclear`，在相机静止、主机空闲时重测。与载荷无关的固定开销在没有时钟锁存（本相机 `TimestampLatch` 不支持）的情况下无法测出，未计入。`camera.transfer_latency_us` 默认 `-1` 表示按载荷 × `3.5 ns/B` 估算；需要更准时填入探针给出的值。
+
+### 5.5 时钟同步离线测试（不需要相机）
+
+```bash
+./build/device_clock_tests        # 或 (cd build && ctest -R device_clock)
+```
+
+用模拟相机检验 `DeviceClockSync`（[include/autoaim/device_clock.hpp](../include/autoaim/device_clock.hpp)）。参考输出：曝光起点最大误差空闲 `0.02~0.06 ms`、重负载 `0.19~0.51 ms`，`+20 ms` 时钟跳变后 `3.00 s` 重新锚定，最后一行 `ALL OK`。
+
+### 相机实测代码清单
+
+| 文件 | 作用 | 是否需要相机 |
+| :--- | :--- | :---: |
+| [`scripts/camera_unplug_test.sh`](../scripts/camera_unplug_test.sh) | 拔插重连、重连中 SIGINT 的自动判定（5.2） | 需要 |
+| [`tools/camera/camera_ts_probe.cpp`](../tools/camera/camera_ts_probe.cpp) | 打戳时机与传输延迟测量（5.4），编译为 `build/camera_ts_probe` | 需要 |
+| [`src/mvs_camera.cpp`](../src/mvs_camera.cpp) 中的 `AUTOAIM_CAMERA_TS_STATS` | 运行时时间戳统计（5.3） | 需要 |
+| [`tests/device_clock_tests.cpp`](../tests/device_clock_tests.cpp) | 设备时钟映射的离线模拟测试（5.5，ctest `device_clock`） | 不需要 |

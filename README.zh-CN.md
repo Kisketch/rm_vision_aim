@@ -229,7 +229,8 @@ rm_vision_aim/
 ├── include/autoaim/                     # 核心头文件 (config, detector, pose, tracker, pipeline, mvs_camera, device_clock, dashboard)
 ├── src/                                 # 核心源码 + main.cpp (plate_test) + headless_main.cpp (plate_headless)
 │                                        #   pipeline.cpp：两个程序共用的单帧处理链（检测→PnP→救回→EKF）
-├── tests/autoaim_tests.cpp              # 单元测试（ctest），含并行兜底与串行逐位一致性校验
+├── tests/                               # ctest：autoaim_tests（含并行兜底与串行逐位一致性）、device_clock_tests
+├── tools/camera/camera_ts_probe.cpp     # 相机实测：打戳时机与传输延迟测量（需 SDK 与相机）
 ├── config/
 │   └── blue_plate4.yaml                 # 6 mm 镜头标定参数、蓝 #4 尺寸与单板 EKF 参数
 ├── model/
@@ -241,7 +242,8 @@ rm_vision_aim/
 │   ├── run_video_regression.sh          # 一键顺序回放全部 12 段录像（可导出逐帧 CSV）
 │   ├── regression_report.py             # 汇总 / 两次运行逐帧对比 / 对照冻结基准判定
 │   ├── regression_golden.csv            # 12 段录像冻结基准（检出率、追踪率、150 ms 误差）
-│   └── check_video_regression.sh        # ctest 录像回归闸门入口
+│   ├── check_video_regression.sh        # ctest 录像回归闸门入口
+│   └── camera_unplug_test.sh            # 相机实测：拔插重连与重连中 Ctrl-C 的自动判定
 ├── docs/
 │   ├── REPRODUCE.md                     # 完整复现、标定流程与 165 Hz 调参指南
 │   ├── TESTING.md                       # 全套测试验收与基线对照表
@@ -286,7 +288,7 @@ ldd ./build/plate_headless
 3. 将 `detector.digit_only_max_streak` 由 `15` 调至 `45`（保持约 `0.27 s` 纯数字滑行上限）。
 4. 若高负载下驱动偶发丢帧，可在 `src/mvs_camera.cpp` 中将 `MV_CC_SetImageNodeNum` 从 `2` 微调至 `3`（仅增约 `1.5–4.7 MB`）。
 5. 兜底搜索默认用 OpenCV 线程池并行评估（`detector.fallback_threads: 0`）；车载电脑核数少、需要给其他进程让出 CPU 时可设为 `2`~`4`，设为 `1` 即恢复严格串行，检测结果不变。
-6. 更换车载电脑或 USB 控制器后，建议按 [PR #1](https://github.com/Kisketch/rm_vision_aim/pull/1) 的方法重测传输延迟并写入 `camera.transfer_latency_us`（默认 `-1` 按载荷估算，系数测于 VMware USB3 直通）。
+6. 更换车载电脑或 USB 控制器后，运行 `./build/camera_ts_probe` 重测传输延迟并写入 `camera.transfer_latency_us`（默认 `-1` 按载荷估算，系数测于 VMware USB3 直通）；拔插重连可用 `./scripts/camera_unplug_test.sh reconnect` 验收，详见 [docs/TESTING.md](docs/TESTING.md) 第 5 节。
 
 ## 局限与开放问题
 
@@ -298,7 +300,7 @@ ldd ./build/plate_headless
 ## 文档
 
 - [`docs/REPRODUCE.md`](docs/REPRODUCE.md) — 环境搭建、相机内参、数据集恢复、函数看板视频重绘与 `165 Hz` 参数迁移详述。
-- [`docs/TESTING.md`](docs/TESTING.md) — 静态样图门槛、13 项合成基准、内存与 `ldd` 检查及 12 段录像完整基线表。
+- [`docs/TESTING.md`](docs/TESTING.md) — 一键测试命令、静态样图门槛、13 项合成基准、内存与 `ldd` 检查、12 段录像完整基线表，以及相机拔插重连、时间戳与传输延迟的实测方法。
 - [`scripts/download_dataset.sh`](scripts/download_dataset.sh) 与 [`scripts/run_video_regression.sh`](scripts/run_video_regression.sh) — Release `v1.0.0` 资源自动下载校验及批量录像回归脚本。
 - [`scripts/regression_report.py`](scripts/regression_report.py) — 逐帧 CSV 汇总（含 p50/p95/p99 与每帧分类调用次数）、两次运行逐帧对比、对照 [`scripts/regression_golden.csv`](scripts/regression_golden.csv) 的回归闸门。
 

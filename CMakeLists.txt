@@ -80,6 +80,14 @@ target_link_libraries(plate_test PRIVATE opencv_imgcodecs opencv_videoio opencv_
 add_executable(plate_headless src/headless_main.cpp)
 autoaim_executable(plate_headless)
 
+# Live-camera timestamp probe: re-measures camera.transfer_latency_us (docs/TESTING.md, 5.4).
+if (AUTOAIM_HAS_MVS)
+    add_executable(camera_ts_probe tools/camera/camera_ts_probe.cpp)
+    autoaim_executable(camera_ts_probe)
+    target_include_directories(camera_ts_probe PRIVATE ${MVS_INCLUDE_DIR})
+    target_link_libraries(camera_ts_probe PRIVATE ${MVS_LIBRARY})
+endif()
+
 if (AUTOAIM_BUILD_TESTS)
     enable_testing()
     add_executable(autoaim_tests tests/autoaim_tests.cpp)
@@ -87,6 +95,10 @@ if (AUTOAIM_BUILD_TESTS)
     target_link_libraries(autoaim_tests PRIVATE opencv_imgcodecs)
 
     add_test(NAME unit COMMAND autoaim_tests)
+    # Device-clock -> steady_clock mapping used by the camera stamps (simulated camera, no SDK).
+    add_executable(device_clock_tests tests/device_clock_tests.cpp)
+    autoaim_executable(device_clock_tests)
+    add_test(NAME device_clock COMMAND device_clock_tests)
     add_test(NAME headless_self_test
              COMMAND plate_headless --config ${CMAKE_CURRENT_SOURCE_DIR}/config/blue_plate4.yaml --self-test)
     # Full recorded-video regression against scripts/regression_golden.csv. Needs the videos
