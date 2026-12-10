@@ -77,9 +77,9 @@ pose:
    yaw_search_range_deg: 85.
    yaw_gain: 1.0
    small_light_width: 0.135
-   small_light_height: 0.055
+   small_light_height: 0.052     # effective lit length as the corner refiner finds it (physical 0.055); see docs/IMPROVEMENT_LOG.md 2.1
    large_light_width: 0.225
-   large_light_height: 0.055
+   large_light_height: 0.052     # same light bars as the small plate
    yaw_prior_weight: 0.15
    clipped_bar_depth_guard: 1
    estimate_roll: 1         # model the plate's in-plane tilt (0 = yaw/pitch-only model of v1.0.0)

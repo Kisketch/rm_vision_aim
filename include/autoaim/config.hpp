@@ -99,10 +99,14 @@ struct PoseConfig {
     double armor_pitch_deg = 15.0;
     double yaw_search_range_deg = 85.0;
     double yaw_gain = 1.0;
+    // Bar centre spacing (width) and bar length (height) of the plate model. The height is the
+    // EFFECTIVE lit length as the corner refiner measures it, which is shorter than the physical
+    // 55 mm bar: fitted two-bar plates reproduced the width exactly but the bars 3-5 % short, and
+    // the median corner reprojection error is lowest at 52 mm (2.22 px at 55 mm -> 1.37 px).
     double small_light_width = 0.135;
-    double small_light_height = 0.055;
+    double small_light_height = 0.052;
     double large_light_width = 0.225;
-    double large_light_height = 0.055;
+    double large_light_height = 0.052;
     double yaw_prior_weight = 0.15;
     bool clipped_bar_depth_guard = true;
     // Model the plate's roll (in-plane tilt). Without it, a tilted plate cannot fit the
