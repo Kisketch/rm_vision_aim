@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -204,6 +205,39 @@ void testClassifierThreadSafety() {
     CHECK(clf.callCount() == 1 + 256);
 }
 
+// The native ONNX loader must refuse what it cannot run instead of silently skipping it, and must
+// survive truncated or hostile length fields.
+void testOnnxLoaderRejectsBadModels() {
+    const std::string model = kRoot + "/model/mlp.onnx";
+    std::ifstream in(model, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(bytes.size() > 1000);
+    autoaim::TinyOnnxMlp mlp;
+    CHECK(mlp.load(model) && mlp.ok());
+
+    const auto tmp = std::filesystem::temp_directory_path() / "autoaim_test_model.onnx";
+    const auto loadBytes = [&](const std::string& b) {
+        {
+            std::ofstream out(tmp, std::ios::binary);
+            out.write(b.data(), static_cast<std::streamsize>(b.size()));
+        }
+        autoaim::TinyOnnxMlp m;
+        const bool ok = m.load(tmp.string());
+        std::filesystem::remove(tmp);
+        return ok && m.ok();
+    };
+    // Same graph with an activation the engine does not implement (Relu -> Selu).
+    std::string selu = bytes;
+    std::size_t replaced = 0;
+    for (std::size_t p = selu.find("Relu"); p != std::string::npos; p = selu.find("Relu", p + 4), ++replaced)
+        selu[p] = 'S';
+    CHECK(replaced >= 1);
+    CHECK(!loadBytes(selu));
+    CHECK(!loadBytes(bytes.substr(0, bytes.size() / 2)));  // truncated file
+    // Graph field (7, length-delimited) whose length varint is 2^64 - 1: must not wrap around.
+    CHECK(!loadBytes(std::string("\x3a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", 11)));
+}
+
 void testPipelineTracksAndUsesRoi() {
     const Scenes sc;
     autoaim::Config cfg = loadConfig();
@@ -371,6 +405,7 @@ int main() {
         {"negative image / bad frames", testNegativeImage},
         {"parallel fallback == sequential", testParallelFallbackMatchesSequential},
         {"classifier thread safety", testClassifierThreadSafety},
+        {"ONNX loader rejects unsupported / malformed models", testOnnxLoaderRejectsBadModels},
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
