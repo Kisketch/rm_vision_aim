@@ -4,6 +4,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <array>
 #include <deque>
 #include <optional>
 #include <string>
@@ -30,6 +31,7 @@ public:
         state_ = TrackState::LOST;
         x_ = Vec::all(0);
         tracking_frames_ = 0;
+        reversals_ = {};
     }
 
     TrackState state() const { return state_; }
@@ -69,6 +71,17 @@ private:
     bool updateWith(const ArmorObservation& obs, int k, double& nis_pos);
     cv::Matx<double, 4, 4> measurementNoise(const ArmorObservation& obs) const;
     void clampState();
+    void recordReversals(double stamp);
+    bool oscillation(int axis, double t, double& centre, double& omega) const;
+
+    // Velocity sign changes of one centre axis: (time, position) of the last few reversals, used
+    // to recognise reciprocating ("dodging") motion for the lead prediction.
+    struct Reversals {
+        std::array<double, 4> t{};
+        std::array<double, 4> p{};
+        int n = 0;     // stored entries (<= 4), newest last
+        int sign = 0;  // last confident velocity sign
+    };
 
     TrackerConfig cfg_;
     const CameraModel& camera_;
@@ -95,6 +108,7 @@ private:
     double accel_perp_ema_ = 0.0;
     cv::Vec3d prev_v_{0.0, 0.0, 0.0};
     double prev_v_stamp_ = -1.0;
+    std::array<Reversals, 3> reversals_{};
 };
 
 }  // namespace autoaim

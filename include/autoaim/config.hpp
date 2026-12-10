@@ -129,6 +129,11 @@ struct TrackerConfig {
     // fast turn carried on and yaw overshot by ~12 deg on 042156. Ignored for armors_num > 1,
     // where W is the spin of the whole robot and must persist.
     double yaw_rate_tau = 0.5;
+    // Lead prediction of reciprocating (dodging) motion: an axis whose recent reversals show a
+    // steady half-period and swing (>= reciprocation_min_amp, m) is extrapolated as a harmonic
+    // oscillator instead of a straight line.
+    bool reciprocation_enable = true;
+    double reciprocation_min_amp = 0.03;
     int lost_grace_frames = 4;
     double lost_grace_time = 0.0;
     double q_xyz = 0.25;

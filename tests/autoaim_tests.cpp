@@ -351,6 +351,43 @@ void testSingleBarMeasurementIsStable() {
     CHECK(bar < 0.5 * centre);
 }
 
+// A plate swept back and forth (+-0.25 m, 0.8 s period, 1.5 m away), the motion of the hand-held
+// recordings and of a dodging robot. RMS error (m) of the 150 ms lead point over the last 2 s.
+double reciprocatingLeadError(bool reciprocation) {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.reciprocation_enable = reciprocation;
+    const autoaim::CameraModel cam(cfg.camera);
+    autoaim::RobotTracker trk(cfg.tracker, cam);
+    const double dt = 1.0 / 47.5, w = 2.0 * autoaim::kPi / 0.8, lead = 0.15;
+    double e2 = 0.0;
+    int n = 0;
+    for (int f = 0; f < 190; ++f) {
+        const double t = f * dt;
+        autoaim::ArmorObservation o;
+        o.det.number = "4";
+        o.det.left.length = o.det.right.length = 30.f;
+        o.position = cv::Vec3d(1.5, 0.25 * std::sin(w * t), 0.0);
+        o.distance = cv::norm(o.position);
+        o.yaw = 0.0;
+        trk.update({f, t, {o}});
+        if (t >= 2.0 && trk.active()) {
+            const auto xp = trk.predict(t + lead);
+            const double err = trk.armorPosition(xp, 0)[1] - 0.25 * std::sin(w * (t + lead));
+            e2 += err * err;
+            ++n;
+        }
+    }
+    return n ? std::sqrt(e2 / n) : 1e9;
+}
+
+void testReciprocationPrediction() {
+    const double straight = reciprocatingLeadError(false);
+    const double harmonic = reciprocatingLeadError(true);
+    std::cout << "  150 ms lead error on a +-0.25 m / 0.8 s sweep: straight-line " << 100 * straight
+              << " cm, reciprocation " << 100 * harmonic << " cm\n";
+    CHECK(harmonic < 0.5 * straight);
+}
+
 void testPipelineTracksAndUsesRoi() {
     const Scenes sc;
     autoaim::Config cfg = loadConfig();
@@ -523,6 +560,7 @@ int main() {
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
         {"tracker coasting stays bounded", testTrackerCoastingIsBounded},
         {"single-bar measurement keeps a flipping 1L fit still", testSingleBarMeasurementIsStable},
+        {"reciprocating motion is predicted through reversals", testReciprocationPrediction},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
         {"pose solver recovers yaw and roll", testPoseRecoversRoll},

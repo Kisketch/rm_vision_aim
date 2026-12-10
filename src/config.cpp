@@ -186,6 +186,8 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(t, "lost_time_thres", c.tracker.lost_time_thres);
     get(t, "coast_tau", c.tracker.coast_tau);
     get(t, "single_bar_measurement", c.tracker.single_bar_measurement);
+    get(t, "reciprocation_enable", c.tracker.reciprocation_enable);
+    get(t, "reciprocation_min_amp", c.tracker.reciprocation_min_amp);
     get(t, "yaw_rate_tau", c.tracker.yaw_rate_tau);
     get(t, "lost_grace_frames", c.tracker.lost_grace_frames);
     get(t, "lost_grace_time", c.tracker.lost_grace_time);
@@ -314,6 +316,8 @@ std::vector<std::string> Config::validate() const {
     need(tracker.lost_time_thres > 0, "tracker.lost_time_thres must be > 0");
     need(tracker.coast_tau >= 0.0 && tracker.coast_tau <= 2.0, "tracker.coast_tau must be in [0, 2] s");
     need(tracker.yaw_rate_tau >= 0.0 && tracker.yaw_rate_tau <= 10.0, "tracker.yaw_rate_tau must be in [0, 10] s");
+    need(tracker.reciprocation_min_amp > 0.0 && tracker.reciprocation_min_amp <= 1.0,
+         "tracker.reciprocation_min_amp must be in (0, 1] m");
     need(tracker.singer_tau >= 0 && tracker.acc_tau >= 0, "tracker.singer_tau and acc_tau must be >= 0");
     need(tracker.nis_ema_alpha >= 0 && tracker.nis_ema_alpha <= 1 &&
              tracker.nis_rise_alpha >= 0 && tracker.nis_rise_alpha <= 1,
