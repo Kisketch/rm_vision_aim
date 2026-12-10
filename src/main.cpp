@@ -961,7 +961,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,roll,reproj,state,"
-                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z\n";
+                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z,ekf_x,ekf_y,ekf_z,ekf_yaw\n";
         }
         std::vector<double> algo_hist;
         std::vector<int> cls_hist;
@@ -1021,6 +1021,16 @@ int main(int argc, char** argv) {
                          << pred_pp[2];
                 } else {
                     dump << ",,";
+                }
+                // Filter state at this frame (the plate the tracker would aim at, no lead).
+                if (tracker.active()) {
+                    const auto& xs = tracker.x();
+                    const int k = tracker.bestArmorIndex(xs);
+                    const cv::Vec3d ep = tracker.armorPosition(xs, k);
+                    dump << ',' << std::setprecision(6) << ep[0] << ',' << ep[1] << ',' << ep[2] << ','
+                         << tracker.armorYaw(xs, k);
+                } else {
+                    dump << ",,,,";
                 }
                 dump << '\n';
             }
