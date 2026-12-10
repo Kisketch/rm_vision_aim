@@ -38,6 +38,8 @@ detector:
    reject_contained_lights: 1
    refine_corners: 1
    classify_threshold: 0.55
+   upside_down_enable: 1     # rejected pair: read the half-turned warp too (plate turned past 90 deg)
+   upside_down_min_conf: 0.9
    ignore_classes: [ "negative" ]
    lowlight_number_enhance: 1
    allow_unclassified_fallback: 0
@@ -75,9 +77,9 @@ pose:
    yaw_search_range_deg: 85.
    yaw_gain: 1.0
    small_light_width: 0.135
-   small_light_height: 0.055
+   small_light_height: 0.052     # effective lit length as the corner refiner finds it (physical 0.055); see docs/IMPROVEMENT_LOG.md 2.1
    large_light_width: 0.225
-   large_light_height: 0.055
+   large_light_height: 0.052     # same light bars as the small plate
    yaw_prior_weight: 0.15
    clipped_bar_depth_guard: 1
    estimate_roll: 1         # model the plate's in-plane tilt (0 = yaw/pitch-only model of v1.0.0)
@@ -89,6 +91,11 @@ tracker:
    max_match_yaw_diff: 1.2
    tracking_thres: 2
    lost_time_thres: 0.4
+   coast_tau: 0.1           # unmatched frames: centre velocity decays with this time constant (s), 0 = off
+   single_bar_measurement: 1  # 1L: measure the bar that was seen, not the centre inferred from a width guess
+   yaw_rate_tau: 0.5         # single-plate mode: the plate's rate of turn decays (s); ignored for armors_num 4
+   reciprocation_enable: 1   # lead prediction: harmonic extrapolation of steady back-and-forth motion
+   reciprocation_min_amp: 0.03
    lost_grace_frames: 4
    tracking_geom_rescue: 1
    q_xyz: 0.25

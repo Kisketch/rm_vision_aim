@@ -54,6 +54,10 @@ struct ArmorDetection {
     cv::Mat number_img;
     Color color = Color::BLUE;
     bool single_light = false;
+    // single_light only: which bar was actually seen. +1 = the left bar is real and the right one
+    // was inferred, -1 = the right bar is real. The inferred half depends on a width hypothesis,
+    // so the tracker measures the real bar rather than the plate centre (0 = unknown).
+    int real_bar = 0;
     bool digit_only = false;
 };
 

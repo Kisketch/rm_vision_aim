@@ -232,8 +232,73 @@ RobotTracker::Vec RobotTracker::predict(double t) const {
         x[AXC] *= f_aa;
         x[AY] *= f_aa;
     }
-    x[YAW] += x[W] * dt;
+    if (cfg_.armors_num == 1 && cfg_.yaw_rate_tau > 0.0) {
+        const double a = std::exp(-dt / cfg_.yaw_rate_tau);
+        x[YAW] += x[W] * cfg_.yaw_rate_tau * (1.0 - a);
+        x[W] *= a;
+    } else {
+        x[YAW] += x[W] * dt;
+    }
+    if (cfg_.reciprocation_enable) {
+        // Reciprocating motion: once an axis has reversed with a steady half-period and
+        // amplitude, extrapolate it as a harmonic oscillator about the midpoint of the last two
+        // turning points instead of straight ahead (a straight line overshoots every reversal).
+        static constexpr int kPos[3] = {XC, YC, ZC}, kVel[3] = {VXC, VYC, VZC};
+        for (int a = 0; a < 3; ++a) {
+            double c = 0.0, w = 0.0;
+            if (!oscillation(a, t, c, w)) continue;
+            const double p = x_[kPos[a]] - c, v = x_[kVel[a]];
+            const double cw = std::cos(w * dt), sw = std::sin(w * dt);
+            x[kPos[a]] = c + p * cw + (v / w) * sw;
+            x[kVel[a]] = -p * w * sw + v * cw;
+        }
+    }
     return x;
+}
+
+// Called after every matched update: a reversal is a change of the confident sign of an axis's
+// filtered velocity (|v| > 5 cm/s hysteresis, so a still target does not register any).
+void RobotTracker::recordReversals(double stamp) {
+    constexpr double kMinSpeed = 0.05;
+    static constexpr int kPos[3] = {XC, YC, ZC}, kVel[3] = {VXC, VYC, VZC};
+    for (int a = 0; a < 3; ++a) {
+        Reversals& r = reversals_[a];
+        const double v = x_[kVel[a]];
+        const int sg = v > kMinSpeed ? 1 : (v < -kMinSpeed ? -1 : 0);
+        if (sg == 0) continue;
+        if (r.sign != 0 && sg != r.sign) {
+            if (r.n == 4) {
+                std::rotate(r.t.begin(), r.t.begin() + 1, r.t.end());
+                std::rotate(r.p.begin(), r.p.begin() + 1, r.p.end());
+                --r.n;
+            }
+            r.t[r.n] = stamp;
+            r.p[r.n] = x_[kPos[a]];
+            ++r.n;
+        }
+        r.sign = sg;
+    }
+}
+
+// Evidence for an ongoing oscillation on one axis at time t: three reversals whose two
+// half-periods agree within 35 % and whose two swings agree within 40 %, a swing of at least
+// reciprocation_min_amp, a half-period of 0.15-1.0 s, and the last reversal recent enough
+// (< 1.3 half-periods ago) that the target is still reciprocating.
+bool RobotTracker::oscillation(int axis, double t, double& centre, double& omega) const {
+    const Reversals& r = reversals_[axis];
+    if (r.n < 3) return false;
+    const int k = r.n - 1;
+    const double h1 = r.t[k] - r.t[k - 1], h0 = r.t[k - 1] - r.t[k - 2];
+    const double a1 = std::abs(r.p[k] - r.p[k - 1]), a0 = std::abs(r.p[k - 1] - r.p[k - 2]);
+    if (h0 <= 0.0 || h1 <= 0.0) return false;
+    if (std::max(h0, h1) > 1.35 * std::min(h0, h1)) return false;
+    if (std::min(a0, a1) < 0.6 * std::max(a0, a1) || std::min(a0, a1) < cfg_.reciprocation_min_amp)
+        return false;
+    const double half = 0.5 * (h0 + h1);
+    if (half < 0.15 || half > 1.0 || t - r.t[k] > 1.3 * half) return false;
+    centre = 0.5 * (r.p[k] + r.p[k - 1]);
+    omega = kPi / half;
+    return true;
 }
 
 void RobotTracker::init(const ArmorObservation& obs, double stamp) {
@@ -286,6 +351,7 @@ void RobotTracker::init(const ArmorObservation& obs, double stamp) {
     accel_perp_ema_ = 0.0;
     prev_v_ = {0.0, 0.0, 0.0};
     prev_v_stamp_ = -1.0;
+    reversals_ = {};
 }
 
 void RobotTracker::transition(double dt, Mat& F, Mat& Q) const {
@@ -299,7 +365,16 @@ void RobotTracker::transition(double dt, Mat& F, Mat& Q) const {
     } else {
         F(XC, VXC) = F(YC, VYC) = F(ZC, VZC) = dt;
     }
-    F(YAW, W) = dt;
+    if (cfg_.armors_num == 1 && cfg_.yaw_rate_tau > 0.0) {
+        // The single plate's rate of turn is mean-reverting (a hand or chassis turning it), not a
+        // spin that persists: W relaxes with yaw_rate_tau so yaw stops where the plate stops.
+        // The whole-robot model (armors_num > 1) keeps W: a spinning robot keeps spinning.
+        const double a = std::exp(-dt / cfg_.yaw_rate_tau);
+        F(W, W) = a;
+        F(YAW, W) = cfg_.yaw_rate_tau * (1.0 - a);
+    } else {
+        F(YAW, W) = dt;
+    }
     if (cfg_.ca_model > 0) {
         double f_xa = 0.0, f_va = 0.0, f_aa = 1.0;
         singerFactors(dt, cfg_.acc_tau, f_xa, f_va, f_aa);
@@ -432,12 +507,28 @@ bool RobotTracker::updateWith(const ArmorObservation& obs, int k, double& nis_po
     }
     H(3, YAW) = 1;
 
-    const cv::Vec3d pa = armorPosition(x_, k);
-    cv::Vec4d y(obs.position[0] - pa[0], obs.position[1] - pa[1], obs.position[2] - pa[2],
-                wrapAngle(obs.yaw - phi));
+    cv::Vec3d pa = armorPosition(x_, k);
+    cv::Vec3d z = obs.position;
+    if (cfg_.single_bar_measurement && obs.det.single_light && obs.det.real_bar != 0) {
+        // One bar seen: the plate centre is that bar plus half a plate width along the plate,
+        // where the width is a hypothesis that can flip between frames. Measure the bar itself:
+        // z = bar centre (from the fitted pose), h(x) = centre + s * hw * u(phi), with
+        // u(phi) = (-sin phi, cos phi, 0) the plate's horizontal axis (+hw = the left bar).
+        const double hw = 0.5 * geometryOf(obs.det.type).light_width;
+        const double s = static_cast<double>(obs.det.real_bar);
+        z += s * hw * cv::Vec3d(-std::sin(obs.yaw), std::cos(obs.yaw), 0.0);
+        pa += s * hw * cv::Vec3d(-std::sin(phi), std::cos(phi), 0.0);
+        H(0, YAW) += -s * hw * std::cos(phi);
+        H(1, YAW) += -s * hw * std::sin(phi);
+    }
+    cv::Vec4d y(z[0] - pa[0], z[1] - pa[1], z[2] - pa[2], wrapAngle(obs.yaw - phi));
     const cv::Matx<double, 4, 4> R = measurementNoise(obs);
     const cv::Matx<double, 4, 4> S = H * P_ * H.t() + R;
-    const cv::Matx<double, 4, 4> Si = S.inv(cv::DECOMP_CHOLESKY);
+    bool s_ok = false;
+    const cv::Matx<double, 4, 4> Si = S.inv(cv::DECOMP_CHOLESKY, &s_ok);
+    // A non positive-definite innovation covariance (numerical breakdown) makes inv() return
+    // zeros; applying that would silently skip the update and report NIS = 0. Refuse instead.
+    if (!s_ok) return false;
     last_nis = (y.t() * Si * y)(0);
     // Yaw part of the innovation, normalised by its own variance (1 dof).
     last_nis_yaw = S(3, 3) > 1e-12 ? y[3] * y[3] / S(3, 3) : 1.0;
@@ -446,7 +537,9 @@ bool RobotTracker::updateWith(const ArmorObservation& obs, int k, double& nis_po
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) S3(a, b) = S(a, b);
         const cv::Vec3d y3(y[0], y[1], y[2]);
-        nis_pos = (y3.t() * S3.inv(cv::DECOMP_CHOLESKY) * y3)(0);
+        bool ok3 = false;
+        const cv::Matx33d S3i = S3.inv(cv::DECOMP_CHOLESKY, &ok3);
+        nis_pos = ok3 ? (y3.t() * S3i * y3)(0) : last_nis;
     }
     const cv::Matx<double, N, 4> K = P_ * H.t() * Si;
     x_ += K * y;
@@ -497,7 +590,8 @@ void RobotTracker::update(const FrameObservations& frame) {
         return;
     }
 
-    match_dt_scale_ = std::clamp((frame.stamp - stamp_) / 0.04, 1.0, 3.0);
+    const double frame_dt = frame.stamp - stamp_;
+    match_dt_scale_ = std::clamp(frame_dt / 0.04, 1.0, 3.0);
     predictTo(frame.stamp);
 
     // Associate every same-id observation with one of the N predicted armors.
@@ -534,7 +628,10 @@ void RobotTracker::update(const FrameObservations& frame) {
             cv::Matx33d S = H * P_ * H.t();
             for (int a = 0; a < 3; ++a)
                 for (int b = 0; b < 3; ++b) S(a, b) += R(a, b);
-            const double d2 = (dp.t() * S.inv(cv::DECOMP_CHOLESKY) * dp)(0);
+            bool s_ok = false;
+            const cv::Matx33d Si = S.inv(cv::DECOMP_CHOLESKY, &s_ok);
+            if (!s_ok) continue;
+            const double d2 = (dp.t() * Si * dp)(0);
             const double score = d2 + 4.0 * dyaw * dyaw;
             if (!std::isfinite(score)) continue;
 
@@ -565,7 +662,7 @@ void RobotTracker::update(const FrameObservations& frame) {
             }
         }
         double nis_pos = 0;
-        updateWith(frame.armors[p.obs], p.k, nis_pos);
+        if (!updateWith(frame.armors[p.obs], p.k, nis_pos)) continue;
         if (cfg_.obs_freeze_scale < 1.0) match_hist_.emplace_back(frame.stamp, p.k);
         nis_sum += nis_pos;
         nis_yaw_sum += last_nis_yaw;  // written by updateWith for this match
@@ -573,6 +670,19 @@ void RobotTracker::update(const FrameObservations& frame) {
 
     }
     const bool matched = matched_count > 0;
+    if (!matched && cfg_.coast_tau > 0.0) {
+        // Coasting (no measurement this frame): the last velocity is evidence about the past,
+        // not a promise about the future. Let the centre's velocity (and acceleration) relax
+        // towards zero with correlation time coast_tau, so a target that vanished mid-motion is
+        // extrapolated by at most ~v * coast_tau instead of v * (time lost). The spin rate W is
+        // kept: a spinning robot keeps spinning while its plates are hidden.
+        const double a = std::exp(-frame_dt / cfg_.coast_tau);
+        x_[VXC] *= a;
+        x_[VYC] *= a;
+        x_[VZC] *= a;
+        x_[AXC] *= a;
+        x_[AY] *= a;
+    }
     if (matched) {
         last_match_stamp_ = frame.stamp;
         // Deadzoned asymmetric NIS EMA: steady-state noise stays at q_scale=1.0,
@@ -610,6 +720,7 @@ void RobotTracker::update(const FrameObservations& frame) {
         }
         prev_v_ = cur_v;
         prev_v_stamp_ = frame.stamp;
+        recordReversals(frame.stamp);
     }
 
     // State machine (rm_auto_aim)

@@ -11,6 +11,7 @@ endif()
 option(AUTOAIM_WITH_MVS "Build Hikrobot MVS live-camera support (needs the SDK)" ON)
 option(AUTOAIM_BUILD_TESTS "Build unit tests and register ctest targets" ON)
 option(AUTOAIM_NATIVE_ARCH "Optimise for the build machine's CPU (-march=native); turn OFF when the binary runs on another CPU" ON)
+option(AUTOAIM_DISABLE_SIMD "Use the scalar fallbacks even where SIMD is available (to check them on x86)" OFF)
 
 find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc calib3d imgcodecs highgui videoio)
 find_package(Threads REQUIRED)
@@ -33,6 +34,7 @@ endif()
 message(STATUS "rm_vision_aim: live MVS camera support = ${AUTOAIM_HAS_MVS}")
 
 set(AUTOAIM_CORE_SOURCES
+    src/area_resize.cpp
     src/config.cpp
     src/detector.cpp
     src/pose.cpp
@@ -61,7 +63,12 @@ if (AUTOAIM_HAS_MVS)
     target_link_libraries(autoaim_core PRIVATE ${MVS_LIBRARY})
 endif()
 target_compile_definitions(autoaim_core PUBLIC AUTOAIM_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+if (AUTOAIM_DISABLE_SIMD)
+    target_compile_definitions(autoaim_core PRIVATE AUTOAIM_NO_SIMD)
+endif()
 target_compile_options(autoaim_core PRIVATE ${AUTOAIM_WARNINGS} ${AUTOAIM_OPT})
+# Bit-exact with OpenCV only if multiply and add are rounded separately (no FMA contraction).
+set_source_files_properties(src/area_resize.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 
 function(autoaim_executable name)
     target_link_libraries(${name} PRIVATE autoaim_core Threads::Threads)
@@ -80,6 +87,10 @@ target_link_libraries(plate_test PRIVATE opencv_imgcodecs opencv_videoio opencv_
 
 add_executable(plate_headless src/headless_main.cpp)
 autoaim_executable(plate_headless)
+
+# Offline helper: contact sheet of chosen video frames (attributing missed detections).
+add_executable(frame_sheet tools/video/frame_sheet.cpp)
+target_link_libraries(frame_sheet PRIVATE opencv_core opencv_imgproc opencv_imgcodecs opencv_videoio)
 
 # Live-camera timestamp probe: re-measures camera.transfer_latency_us (docs/TESTING.md, 5.4).
 if (AUTOAIM_HAS_MVS)

@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <sched.h>
 #include <time.h>
 
 #include "autoaim/config.hpp"
@@ -127,6 +128,14 @@ void warmUp(autoaim::Pipeline& pipe) {
         (void)pipe.detector().detect(plate);
         (void)pipe.detector().detect(empty);
     }
+    // Make the parallel backend start all its workers now (they are created lazily), so that
+    // real-time mode can find and promote them before the camera SDK adds its own threads.
+    for (int k = 0; k < 4; ++k) {
+        cv::parallel_for_(cv::Range(0, 4 * cv::getNumThreads()), [](const cv::Range& r) {
+            volatile double x = 0.0;
+            for (int i = 0; i < 20000 * (r.end - r.start); ++i) x = x + i;
+        });
+    }
 }
 
 // Sleeps until `t` seconds on CLOCK_MONOTONIC (the clock behind steady_clock on Linux).
@@ -217,7 +226,8 @@ void printUsage(const char* argv0) {
               << "  --rt                  SCHED_FIFO for the processing thread (runtime.realtime)\n"
               << "  --rt-priority N       its priority, 1-99 (runtime.rt_priority, default 50)\n"
               << "  --cpus LIST           pin to CPUs, e.g. 2,3 or 2-3 (runtime.cpu_affinity)\n"
-              << "  --lock-memory         mlockall after warm-up (runtime.lock_memory)\n";
+              << "  --lock-memory         mlockall after warm-up (runtime.lock_memory)\n"
+              << "  --quiet               no per-frame lines (terminal output can block a real-time loop)\n";
 }
 
 }  // namespace
@@ -233,7 +243,7 @@ int main(int argc, char** argv) {
     int iters = 200;
     double pace_hz = 0.0;
     bool self_test = false;
-    bool rt_flag = false, lock_flag = false;
+    bool rt_flag = false, lock_flag = false, quiet = false;
     int rt_priority_arg = 0;
     std::string cpus_arg;
 
@@ -250,6 +260,7 @@ int main(int argc, char** argv) {
         else if (k == "--rt-priority" && i + 1 < argc) rt_priority_arg = std::atoi(argv[++i]);
         else if (k == "--cpus" && i + 1 < argc) cpus_arg = argv[++i];
         else if (k == "--lock-memory") lock_flag = true;
+        else if (k == "--quiet") quiet = true;
         else if (k == "-h" || k == "--help") {
             printUsage(argv[0]);
             return 0;
@@ -299,6 +310,11 @@ int main(int argc, char** argv) {
     const autoaim::RobotTracker& tracker = pipe.tracker();
     const double predict_sec = predict_ms * 1e-3;
     warmUp(pipe);
+
+    // The fallback search waits on the OpenCV (TBB) worker pool, started by the warm-up at normal
+    // priority. In real-time mode the workers are promoted to the processing thread's priority
+    // now, before the camera SDK starts its own threads (which stay at normal priority).
+    if (rt.realtime) report(autoaim::setOtherThreadsPolicy(SCHED_FIFO, rt.rt_priority));
 
     // 2./3. Real-time priority and memory locking once the working set exists.
     const auto enterRealtime = [&]() {
@@ -355,7 +371,7 @@ int main(int argc, char** argv) {
         total.algo.add(algo_ms);
         const bool has_armors = !obs.armors.empty();
 
-        if ((count % 48 == 0) || has_armors) {
+        if (!quiet && ((count % 48 == 0) || has_armors)) {
             const double lead =
                 std::clamp(autoaim::MvsCamera::steadyNow() - stamp, 0.0, 0.1) + predict_sec;
             std::cout << "[F" << count << "] state=" << autoaim::toString(tracker.state())

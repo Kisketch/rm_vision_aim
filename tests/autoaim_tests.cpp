@@ -5,22 +5,32 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
+#include "autoaim/area_resize.hpp"
 #include "autoaim/config.hpp"
 #include "autoaim/detector.hpp"
 #include "autoaim/pipeline.hpp"
 #include "autoaim/pose.hpp"
 #include "autoaim/realtime.hpp"
+#include "autoaim/tracker.hpp"
 
 #include <pthread.h>
 #include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <sstream>
+#include <thread>
 
 namespace {
 
@@ -118,6 +128,33 @@ void testPositiveImage() {
     }
 }
 
+// A plate turned upside down pairs its bars like an upright one; only the half-turned warp
+// reads its digit. Same distance as upright (the half turn maps the plate model onto itself).
+void testUpsideDownPlate() {
+    cv::Mat flipped;
+    cv::rotate(samplePlate(), flipped, cv::ROTATE_180);
+    autoaim::Config cfg = loadConfig();
+    CHECK(cfg.detector.upside_down_enable);
+    {
+        autoaim::Pipeline pipe(cfg);
+        autoaim::FrameObservations obs;
+        pipe.process(flipped, 0, 0.0, obs);
+        CHECK(obs.armors.size() == 1);
+        if (obs.armors.size() == 1) {
+            CHECK(obs.armors[0].det.number == "4");
+            CHECK(!obs.armors[0].det.single_light && !obs.armors[0].det.digit_only);
+            CHECK(obs.armors[0].det.confidence >= cfg.detector.upside_down_min_conf);
+            CHECK(obs.armors[0].distance > 0.28 && obs.armors[0].distance < 0.31);
+        }
+    }
+    cfg.detector.upside_down_enable = false;
+    autoaim::Detector det(cfg.detector);
+    autoaim::DetectorDebug dbg;
+    const auto armors = det.detect(flipped, &dbg);
+    CHECK(dbg.pairs_before_classify == 1);
+    for (const auto& a : armors) CHECK(a.single_light || a.digit_only);
+}
+
 void testNegativeImage() {
     autoaim::Config cfg = loadConfig();
     autoaim::Detector det(cfg.detector);
@@ -204,6 +241,199 @@ void testClassifierThreadSafety() {
     CHECK(clf.callCount() == 1 + 256);
 }
 
+// The native ONNX loader must refuse what it cannot run instead of silently skipping it, and must
+// survive truncated or hostile length fields.
+void testOnnxLoaderRejectsBadModels() {
+    const std::string model = kRoot + "/model/mlp.onnx";
+    std::ifstream in(model, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(bytes.size() > 1000);
+    autoaim::TinyOnnxMlp mlp;
+    CHECK(mlp.load(model) && mlp.ok());
+
+    const auto tmp = std::filesystem::temp_directory_path() / "autoaim_test_model.onnx";
+    const auto loadBytes = [&](const std::string& b) {
+        {
+            std::ofstream out(tmp, std::ios::binary);
+            out.write(b.data(), static_cast<std::streamsize>(b.size()));
+        }
+        autoaim::TinyOnnxMlp m;
+        const bool ok = m.load(tmp.string());
+        std::filesystem::remove(tmp);
+        return ok && m.ok();
+    };
+    // Same graph with an activation the engine does not implement (Relu -> Selu).
+    std::string selu = bytes;
+    std::size_t replaced = 0;
+    for (std::size_t p = selu.find("Relu"); p != std::string::npos; p = selu.find("Relu", p + 4), ++replaced)
+        selu[p] = 'S';
+    CHECK(replaced >= 1);
+    CHECK(!loadBytes(selu));
+    CHECK(!loadBytes(bytes.substr(0, bytes.size() / 2)));  // truncated file
+    // Graph field (7, length-delimited) whose length varint is 2^64 - 1: must not wrap around.
+    CHECK(!loadBytes(std::string("\x3a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", 11)));
+}
+
+// A plate moving at 1 m/s disappears for 0.3 s. While coasting, the lead prediction must stay
+// near where the plate vanished instead of running on at the last velocity (with coast_tau = 0
+// it runs ~0.45 m away).
+double coastingDrift(double coast_tau) {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.coast_tau = coast_tau;
+    const autoaim::CameraModel cam(cfg.camera);
+    autoaim::RobotTracker trk(cfg.tracker, cam);
+    const double dt = 1.0 / 47.5;
+    double y_last = 0.0, t = 0.0;
+    int frame = 0;
+    for (; frame < 60; ++frame) {
+        t = frame * dt;
+        autoaim::ArmorObservation o;
+        o.det.number = "4";
+        o.det.left.length = o.det.right.length = 40.f;
+        y_last = -0.5 + 1.0 * t;
+        o.position = cv::Vec3d(2.0, y_last, 0.0);
+        o.distance = cv::norm(o.position);
+        o.yaw = std::atan2(o.position[1], o.position[0]);
+        trk.update({frame, t, {o}});
+    }
+    for (int k = 0; k < 15; ++k, ++frame) trk.update({frame, frame * dt, {}});
+    if (!trk.active()) return -1.0;
+    const auto xp = trk.predict(trk.stamp() + 0.15);
+    return trk.armorPosition(xp, 0)[1] - y_last;
+}
+
+void testTrackerCoastingIsBounded() {
+    const double free_run = coastingDrift(0.0);
+    const double coasted = coastingDrift(0.1);
+    std::cout << "  lead point drift after 0.3 s without measurements: coast_tau 0 -> " << free_run
+              << " m, coast_tau 0.1 -> " << coasted << " m\n";
+    CHECK(free_run > 0.35);
+    CHECK(coasted > 0.0 && coasted < 0.2);
+}
+
+// A still plate seen through one bar. The inferred half flips between two width hypotheses
+// every frame (as the 1L search does when the digit reads equally well at both). The plate model
+// has a fixed physical width, so a different image width becomes a different yaw: the seen bar
+// stays put while the reported centre swings around it (measured on 125250 frames 404-410:
+// centre y flips by 7 mm, the seen bar by < 1.5 mm). Measuring the seen bar keeps the lead
+// point still.
+double singleBarLeadJitter(bool single_bar_measurement) {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.single_bar_measurement = single_bar_measurement;
+    const autoaim::CameraModel cam(cfg.camera);
+    autoaim::RobotTracker trk(cfg.tracker, cam);
+    const double dt = 1.0 / 47.5, hw = 0.5 * autoaim::kSmallArmor.light_width;
+    const cv::Vec3d bar(0.75, 0.02, -0.04);  // the left bar, which is the one seen
+    std::vector<double> lead_y;
+    for (int f = 0; f < 120; ++f) {
+        const double yaw = 0.75 + ((f % 2) ? 0.08 : -0.08);
+        autoaim::ArmorObservation o;
+        o.det.number = "4";
+        o.det.single_light = true;
+        o.det.real_bar = +1;
+        o.det.left.length = 40.f;
+        o.det.right.length = 36.f;
+        o.position = bar - hw * cv::Vec3d(-std::sin(yaw), std::cos(yaw), 0.0);
+        o.distance = cv::norm(o.position);
+        o.yaw = yaw;
+        trk.update({f, f * dt, {o}});
+        if (f >= 60 && trk.active()) {
+            const auto xp = trk.predict(trk.stamp() + 0.15);
+            lead_y.push_back(trk.armorPosition(xp, 0)[1]);
+        }
+    }
+    if (lead_y.size() < 30) return 1e9;
+    double m = 0.0, v = 0.0;
+    for (double y : lead_y) m += y;
+    m /= lead_y.size();
+    for (double y : lead_y) v += (y - m) * (y - m);
+    return std::sqrt(v / lead_y.size());
+}
+
+void testSingleBarMeasurementIsStable() {
+    const double centre = singleBarLeadJitter(false);
+    const double bar = singleBarLeadJitter(true);
+    std::cout << "  lead point jitter on a still 1L plate: centre measurement " << 1e3 * centre
+              << " mm, bar measurement " << 1e3 * bar << " mm\n";
+    CHECK(bar < 0.5 * centre);
+}
+
+// A plate swept back and forth (+-0.25 m, 0.8 s period, 1.5 m away), the motion of the hand-held
+// recordings and of a dodging robot. RMS error (m) of the 150 ms lead point over the last 2 s.
+double reciprocatingLeadError(bool reciprocation) {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.reciprocation_enable = reciprocation;
+    const autoaim::CameraModel cam(cfg.camera);
+    autoaim::RobotTracker trk(cfg.tracker, cam);
+    const double dt = 1.0 / 47.5, w = 2.0 * autoaim::kPi / 0.8, lead = 0.15;
+    double e2 = 0.0;
+    int n = 0;
+    for (int f = 0; f < 190; ++f) {
+        const double t = f * dt;
+        autoaim::ArmorObservation o;
+        o.det.number = "4";
+        o.det.left.length = o.det.right.length = 30.f;
+        o.position = cv::Vec3d(1.5, 0.25 * std::sin(w * t), 0.0);
+        o.distance = cv::norm(o.position);
+        o.yaw = 0.0;
+        trk.update({f, t, {o}});
+        if (t >= 2.0 && trk.active()) {
+            const auto xp = trk.predict(t + lead);
+            const double err = trk.armorPosition(xp, 0)[1] - 0.25 * std::sin(w * (t + lead));
+            e2 += err * err;
+            ++n;
+        }
+    }
+    return n ? std::sqrt(e2 / n) : 1e9;
+}
+
+void testReciprocationPrediction() {
+    const double straight = reciprocatingLeadError(false);
+    const double harmonic = reciprocatingLeadError(true);
+    std::cout << "  150 ms lead error on a +-0.25 m / 0.8 s sweep: straight-line " << 100 * straight
+              << " cm, reciprocation " << 100 * harmonic << " cm\n";
+    CHECK(harmonic < 0.5 * straight);
+}
+
+// The digit search shrinks its crop with resizeAreaExact; it must write exactly what
+// cv::resize(INTER_AREA) writes, on noise and on a real frame, for the crop sizes it sees.
+void testAreaResizeMatchesOpenCV() {
+    cv::Mat noise(1080, 1440, CV_8UC3);
+    cv::randu(noise, 0, 256);
+    cv::Mat photo;
+    cv::resize(samplePlate(), photo, cv::Size(1440, 1080));
+    cv::RNG rng(7);
+    long long mismatches = 0, checked = 0;
+    for (const cv::Mat* img : {&noise, &photo}) {
+        for (int t = 0; t < 150; ++t) {
+            const int w = rng.uniform(241, 800), h = rng.uniform(12, 600);
+            const cv::Rect r(rng.uniform(0, img->cols - w), rng.uniform(0, img->rows - h), w, h);
+            const double f = 240.0 / w;
+            cv::Mat ref, got;
+            cv::resize((*img)(r), ref, cv::Size(), f, f, cv::INTER_AREA);
+            if (!autoaim::resizeAreaExact((*img)(r), got, f)) continue;
+            ++checked;
+            if (got.size() != ref.size()) {
+                ++mismatches;
+                continue;
+            }
+            mismatches += cv::countNonZero(cv::Mat(got != ref).reshape(1));
+        }
+    }
+    CHECK(checked > 250);
+    CHECK(mismatches == 0);
+    // Row bands (as the digit search fills crops on several threads) give the same pixels.
+    const cv::Rect r(300, 200, 483, 490);
+    const double f = 240.0 / r.width;
+    cv::Mat ref, banded(autoaim::resizeAreaSize(r.size(), f), CV_8UC3);
+    cv::resize(photo(r), ref, cv::Size(), f, f, cv::INTER_AREA);
+    for (int r0 = 0; r0 < banded.rows; r0 += 37) CHECK(autoaim::resizeAreaExactRows(photo(r), banded, f, r0, r0 + 37));
+    CHECK(cv::countNonZero(cv::Mat(banded != ref).reshape(1)) == 0);
+    cv::Mat out;
+    CHECK(!autoaim::resizeAreaExact(noise(cv::Rect(0, 0, 480, 480)), out, 0.5));  // OpenCV fast path
+    CHECK(!autoaim::resizeAreaExact(noise, out, 1.5));                            // not a shrink
+}
+
 void testPipelineTracksAndUsesRoi() {
     const Scenes sc;
     autoaim::Config cfg = loadConfig();
@@ -230,9 +460,22 @@ void testConfigUnknownKeysAndValidation() {
     CHECK(unknown.empty());
 
     const auto path = std::filesystem::temp_directory_path() / "autoaim_test_config.yaml";
+    const char* kCam = "camera:\n   fx: 1748.6\n   fy: 1748.6\n   cx: 705.5\n   cy: 553.5\n";
+    // Missing intrinsics are an error, never a silent built-in guess.
     {
         std::ofstream f(path);
-        f << "%YAML:1.0\n---\ndetector:\n   min_light_lenght: 9.\n   fallback_threads: 2\n"
+        f << "%YAML:1.0\n---\ncamera:\n   fx: 1748.6\n   fy: 1748.6\n   cx: 705.5\n";
+    }
+    bool threw = false;
+    try {
+        autoaim::Config::load(path.string(), &unknown);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+    {
+        std::ofstream f(path);
+        f << "%YAML:1.0\n---\n" << kCam << "detector:\n   min_light_lenght: 9.\n   fallback_threads: 2\n"
              "tracker:\n   q_xyz: 0.3\nextras:\n   foo: 1\n";
     }
     autoaim::Config cfg = autoaim::Config::load(path.string(), &unknown);
@@ -255,7 +498,7 @@ void testConfigUnknownKeysAndValidation() {
     // runtime section: read, unknown-key free, validated
     {
         std::ofstream f(path);
-        f << "%YAML:1.0\n---\nruntime:\n   realtime: 1\n   rt_priority: 70\n   cpu_affinity: [2, 3]\n"
+        f << "%YAML:1.0\n---\n" << kCam << "runtime:\n   realtime: 1\n   rt_priority: 70\n   cpu_affinity: [2, 3]\n"
              "   lock_memory: 1\n";
     }
     autoaim::Config rcfg = autoaim::Config::load(path.string(), &unknown);
@@ -318,6 +561,18 @@ void testPoseRecoversRoll() {
     }
 }
 
+// Scheduling policy of one thread of this process (field 41 of /proc/self/task/TID/stat).
+int threadPolicy(long tid) {
+    std::ifstream f("/proc/self/task/" + std::to_string(tid) + "/stat");
+    std::string s;
+    std::getline(f, s);
+    std::istringstream is(s.substr(s.rfind(')') + 2));
+    std::string tok;
+    for (int field = 3; is >> tok; ++field)  // the first token after "(comm) " is field 3
+        if (field == 41) return std::stoi(tok);
+    return -1;
+}
+
 void testRealtimeHelpers() {
     std::vector<int> cpus;
     CHECK(autoaim::parseCpuList("2,3", cpus) && cpus == std::vector<int>({2, 3}));
@@ -325,6 +580,25 @@ void testRealtimeHelpers() {
     CHECK(!autoaim::parseCpuList("", cpus));
     CHECK(!autoaim::parseCpuList("3-1", cpus));
     CHECK(!autoaim::parseCpuList("a,b", cpus));
+
+    // Other threads get the policy (SCHED_BATCH needs no privilege; SCHED_FIFO uses the same path).
+    {
+        std::atomic<long> tid{0};
+        std::atomic<bool> done{false};
+        std::thread worker([&] {
+            tid = syscall(SYS_gettid);
+            while (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+        while (!tid) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto st = autoaim::setOtherThreadsPolicy(SCHED_BATCH, 0);
+        CHECK(st.ok);
+        CHECK(threadPolicy(tid) == SCHED_BATCH);
+        CHECK(threadPolicy(syscall(SYS_gettid)) != SCHED_BATCH);  // the caller is left alone
+        autoaim::setOtherThreadsPolicy(SCHED_OTHER, 0);
+        CHECK(threadPolicy(tid) == SCHED_OTHER);
+        done = true;
+        worker.join();
+    }
 
     // Pin this thread to CPU 0, then restore its original mask.
     cpu_set_t original;
@@ -355,10 +629,16 @@ void testRealtimeHelpers() {
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"positive image", testPositiveImage},
+        {"upside-down plate", testUpsideDownPlate},
         {"negative image / bad frames", testNegativeImage},
         {"parallel fallback == sequential", testParallelFallbackMatchesSequential},
         {"classifier thread safety", testClassifierThreadSafety},
+        {"ONNX loader rejects unsupported / malformed models", testOnnxLoaderRejectsBadModels},
+        {"exact INTER_AREA resize matches OpenCV", testAreaResizeMatchesOpenCV},
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
+        {"tracker coasting stays bounded", testTrackerCoastingIsBounded},
+        {"single-bar measurement keeps a flipping 1L fit still", testSingleBarMeasurementIsStable},
+        {"reciprocating motion is predicted through reversals", testReciprocationPrediction},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
         {"pose solver recovers yaw and roll", testPoseRecoversRoll},

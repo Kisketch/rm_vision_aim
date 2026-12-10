@@ -81,6 +81,12 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     if (!fs.isOpened()) throw std::runtime_error("cannot open config: " + path);
 
     Section cam(fs, "camera");
+    // Intrinsics belong to one physical camera: a missing value must not silently fall back to
+    // a built-in guess (every distance would be scaled by the wrong focal length).
+    for (const char* k : {"fx", "fy", "cx", "cy"})
+        if (fs["camera"][k].empty())
+            throw std::invalid_argument("invalid config " + path + ": camera." + k +
+                                        " is required (calibrate the camera, see docs/REPRODUCE.md)");
     get(cam, "fx", c.camera.fx);
     get(cam, "fy", c.camera.fy);
     get(cam, "cx", c.camera.cx);
@@ -125,6 +131,8 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(d, "model_path", c.detector.model_path);
     get(d, "label_path", c.detector.label_path);
     get(d, "classify_threshold", c.detector.classify_threshold);
+    get(d, "upside_down_enable", c.detector.upside_down_enable);
+    get(d, "upside_down_min_conf", c.detector.upside_down_min_conf);
     getStrings(d, "ignore_classes", c.detector.ignore_classes);
     get(d, "saturated_core_merge", c.detector.saturated_core_merge);
     get(d, "saturated_core_gray", c.detector.saturated_core_gray);
@@ -176,6 +184,11 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(t, "tracking_thres", c.tracker.tracking_thres);
     get(t, "tracking_thres_time", c.tracker.tracking_thres_time);
     get(t, "lost_time_thres", c.tracker.lost_time_thres);
+    get(t, "coast_tau", c.tracker.coast_tau);
+    get(t, "single_bar_measurement", c.tracker.single_bar_measurement);
+    get(t, "reciprocation_enable", c.tracker.reciprocation_enable);
+    get(t, "reciprocation_min_amp", c.tracker.reciprocation_min_amp);
+    get(t, "yaw_rate_tau", c.tracker.yaw_rate_tau);
     get(t, "lost_grace_frames", c.tracker.lost_grace_frames);
     get(t, "lost_grace_time", c.tracker.lost_grace_time);
     get(t, "q_xyz", c.tracker.q_xyz);
@@ -253,6 +266,9 @@ std::vector<std::string> Config::validate() const {
          "detector.channel_diff_threshold must be in [0, 255)");
     need(detector.classify_threshold >= 0 && detector.classify_threshold <= 1,
          "detector.classify_threshold must be in [0, 1]");
+    need(detector.upside_down_min_conf >= detector.classify_threshold &&
+             detector.upside_down_min_conf <= 1,
+         "detector.upside_down_min_conf must be in [classify_threshold, 1]");
     need(detector.min_light_aspect > 0.f && detector.max_light_tilt_deg > 0.f &&
              detector.max_light_tilt_deg <= 90.f,
          "detector.min_light_aspect must be > 0 and max_light_tilt_deg in (0, 90]");
@@ -298,6 +314,10 @@ std::vector<std::string> Config::validate() const {
          "tracker.init_radius must lie in [min_radius, max_radius]");
     need(tracker.tracking_thres >= 1, "tracker.tracking_thres must be >= 1");
     need(tracker.lost_time_thres > 0, "tracker.lost_time_thres must be > 0");
+    need(tracker.coast_tau >= 0.0 && tracker.coast_tau <= 2.0, "tracker.coast_tau must be in [0, 2] s");
+    need(tracker.yaw_rate_tau >= 0.0 && tracker.yaw_rate_tau <= 10.0, "tracker.yaw_rate_tau must be in [0, 10] s");
+    need(tracker.reciprocation_min_amp > 0.0 && tracker.reciprocation_min_amp <= 1.0,
+         "tracker.reciprocation_min_amp must be in (0, 1] m");
     need(tracker.singer_tau >= 0 && tracker.acc_tau >= 0, "tracker.singer_tau and acc_tau must be >= 0");
     need(tracker.nis_ema_alpha >= 0 && tracker.nis_ema_alpha <= 1 &&
              tracker.nis_rise_alpha >= 0 && tracker.nis_rise_alpha <= 1,

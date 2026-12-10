@@ -31,6 +31,14 @@ RealtimeStatus pinToCpus(const std::vector<int>& cpus);
 // Needs CAP_SYS_NICE or an RLIMIT_RTPRIO >= priority.
 RealtimeStatus setRealtimePriority(int priority);
 
+// Applies a scheduling policy to every other thread of this process that exists right now (found
+// in /proc/self/task). Threads inherit the policy of the thread that creates them, so the OpenCV
+// worker pool started during the warm-up runs at normal priority, and the real-time processing
+// thread would then wait on normal-priority workers in the parallel fallback search. Call this
+// after the pool exists and before other libraries (camera SDK) start threads that should keep
+// normal priority. SCHED_FIFO / SCHED_RR need the same permission as setRealtimePriority().
+RealtimeStatus setOtherThreadsPolicy(int policy, int priority);
+
 // Locks every page currently mapped (mlockall(MCL_CURRENT)) so the steady state never waits for
 // a page to be swapped in. Note: this also makes whole thread stacks and libraries resident, so
 // the resident set grows well beyond the ~28 MB working set.

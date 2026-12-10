@@ -9,7 +9,8 @@
 The gate (exit code 1) fails when, on any video, the detection or tracking rate of
 NEW drops by more than --max-drop percentage points, or when the negative (lights-off)
 video gets any detection.  Against a golden file the 150 ms prediction error may also grow
-by at most max(0.3 cm, 5 %).  Latency is reported but never gated: it depends on the machine.
+by at most max(0.3 cm, 5 %), and its angular RMSE (golden column ang_mrad) by at most
+max(0.5 mrad, 5 %).  Latency is reported but never gated: it depends on the machine.
 """
 import argparse
 import csv
@@ -41,22 +42,34 @@ def pct(sorted_vals, q):
     return sorted_vals[min(len(sorted_vals) - 1, int(q * len(sorted_vals)))]
 
 
-def pred_rmse_cm(rows):
-    """Same matching rule as PredErrStats in src/main.cpp (150 ms lead, 15 ms tolerance)."""
-    pending, e2, n = deque(), 0.0, 0
+def angle(a, b):
+    na, nb = math.hypot(*a), math.hypot(*b)
+    if na < 1e-9 or nb < 1e-9:
+        return 0.0
+    return math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(a, b)) / (na * nb))))
+
+
+def pred_errors(rows):
+    """150 ms prediction errors with PredErrStats' matching rule (src/main.cpp, 15 ms
+    tolerance): RMSE in cm of the 3D distance, RMSE in mrad of the direction seen from the
+    camera (what aiming needs; depth noise does not enter), and the number of matches."""
+    pending, e2, a2, n = deque(), 0.0, 0.0, 0
     for r in rows:
         if r["det"]:
             while pending and pending[0][0] < r["stamp"] - MATCH_TOL_S:
                 pending.popleft()
             if pending and abs(pending[0][0] - r["stamp"]) <= MATCH_TOL_S:
                 e2 += math.dist(pending[0][1], r["pos"]) ** 2
+                a2 += angle(pending[0][1], r["pos"]) ** 2
                 n += 1
                 pending.popleft()
         if r["pred"] is not None:
             pending.append((r["stamp"] + LEAD_S, r["pred"]))
             while len(pending) > 64:
                 pending.popleft()
-    return (100.0 * math.sqrt(e2 / n) if n else 0.0), n
+    if not n:
+        return 0.0, 0.0, 0
+    return 100.0 * math.sqrt(e2 / n), 1e3 * math.sqrt(a2 / n), n
 
 
 def stats(rows):
@@ -65,7 +78,7 @@ def stats(rows):
     det = sum(r["det"] for r in rows)
     modes = {m: sum(1 for r in rows if r["mode"] == m) for m in ("2L", "1L", "0L")}
     trk = sum(1 for r in rows if r["state"] == "TRACKING")
-    err, err_n = pred_rmse_cm(rows)
+    err, ang, err_n = pred_errors(rows)
     return {
         "frames": n,
         "det_pct": 100.0 * det / max(1, n),
@@ -73,6 +86,7 @@ def stats(rows):
         "modes": modes,
         "trk_pct": 100.0 * trk / max(1, n),
         "pred_cm": err,
+        "ang_mrad": ang,
         "pred_n": err_n,
         "avg": sum(t) / max(1, n),
         "p50": pct(t, 0.50),
@@ -182,10 +196,11 @@ def compare(base_dir, new_dir, max_drop, negative):
 def write_golden(run_dir, path):
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["video", "frames", "det_pct", "trk_pct", "pred_cm"])
+        w.writerow(["video", "frames", "det_pct", "trk_pct", "pred_cm", "ang_mrad"])
         for v in videos(run_dir):
             s = stats(load(os.path.join(run_dir, v + ".csv")))
-            w.writerow([v, s["frames"], f"{s['det_pct']:.2f}", f"{s['trk_pct']:.2f}", f"{s['pred_cm']:.2f}"])
+            w.writerow([v, s["frames"], f"{s['det_pct']:.2f}", f"{s['trk_pct']:.2f}", f"{s['pred_cm']:.2f}",
+                        f"{s['ang_mrad']:.1f}"])
     print(f"wrote {path}")
     return 0
 
@@ -195,17 +210,24 @@ def check_golden(run_dir, path, max_drop, negative):
     with open(path, newline="") as f:
         golden = list(csv.DictReader(f))
     print(f"{'video':24s} {'frames':>6s} {'det% gold→run':>17s} {'trk% gold→run':>17s} {'pred cm gold→run':>18s} "
-          f"{'p95':>6s} {'p99':>6s} {'max':>6s}")
+          f"{'ang mrad gold→run':>19s} {'p95':>6s} {'p99':>6s} {'max':>6s}")
+    checked = 0
     for g in golden:
         v = g["video"]
         p = os.path.join(run_dir, v + ".csv")
         if not os.path.exists(p):
-            failures.append(f"{v}: not in run")
+            # Not every copy has every video (rec_20261209_055806 is not in Release v1.0.0);
+            # run_video_regression.sh stops on a failed replay, so a missing dump means a
+            # missing video, not a crash.
+            print(f"{v:24s} skipped (video not in this run)")
             continue
+        checked += 1
         s = stats(load(p))
         gd, gt, gp = float(g["det_pct"]), float(g["trk_pct"]), float(g["pred_cm"])
+        ga = float(g["ang_mrad"]) if g.get("ang_mrad") else None  # older golden files lack it
+        ang_txt = f"{ga:8.1f}→{s['ang_mrad']:8.1f}" if ga is not None else f"{'-':>8s}→{s['ang_mrad']:8.1f}"
         print(f"{v:24s} {s['frames']:6d} {gd:7.2f}→{s['det_pct']:7.2f} {gt:7.2f}→{s['trk_pct']:7.2f} "
-              f"{gp:8.2f}→{s['pred_cm']:7.2f} {s['p95']:6.2f} {s['p99']:6.2f} {s['max']:6.2f}")
+              f"{gp:8.2f}→{s['pred_cm']:7.2f} {ang_txt} {s['p95']:6.2f} {s['p99']:6.2f} {s['max']:6.2f}")
         if s["frames"] != int(g["frames"]):
             failures.append(f"{v}: {s['frames']} frames, golden has {g['frames']}")
         if negative and negative in v:
@@ -218,12 +240,16 @@ def check_golden(run_dir, path, max_drop, negative):
             failures.append(f"{v}: tracking rate {gt:.2f} -> {s['trk_pct']:.2f}")
         if s["pred_cm"] - gp > max(0.3, 0.05 * gp):
             failures.append(f"{v}: 150 ms prediction error {gp:.2f} -> {s['pred_cm']:.2f} cm")
+        if ga is not None and s["ang_mrad"] - ga > max(0.5, 0.05 * ga):
+            failures.append(f"{v}: 150 ms angular error {ga:.1f} -> {s['ang_mrad']:.1f} mrad")
+    if checked == 0:
+        failures.append("none of the golden videos is in the run")
     if failures:
         print("\nGATE FAILED:")
         for f in failures:
             print("  - " + f)
         return 1
-    print(f"\nGATE PASSED vs {path}")
+    print(f"\nGATE PASSED vs {path} ({checked} of {len(golden)} golden videos checked)")
     return 0
 
 

@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenCV
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopencv-dev
+      # No camera SDK on the runner: every offline mode (images, videos, benchmark, self-test)
+      # still builds; -march=native is off because the runner CPU is not the robot's.
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAUTOAIM_WITH_MVS=OFF -DAUTOAIM_NATIVE_ARCH=OFF
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Unit tests and headless self-test
+        run: cd build && ctest --output-on-failure
+      - name: Synthetic benchmark suite
+        run: ./build/plate_test --config config/blue_plate4.yaml --benchmark

@@ -857,6 +857,9 @@ int main(int argc, char** argv) {
                          " [--dump <per-frame.csv>] [--predict-ms 150] [--display-scale 0.75] [--max-frames N] [--no-gui]"
                          " [--dashboard] [--benchmark]\n";
             return 0;
+        } else {
+            std::cerr << "Unknown or incomplete option: " << k << " (see --help)\n";
+            return 2;
         }
     }
 
@@ -958,7 +961,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,roll,reproj,state,"
-                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z\n";
+                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z,ekf_x,ekf_y,ekf_z,ekf_yaw,nis\n";
         }
         std::vector<double> algo_hist;
         std::vector<int> cls_hist;
@@ -1019,6 +1022,20 @@ int main(int argc, char** argv) {
                 } else {
                     dump << ",,";
                 }
+                // Filter state at this frame (the plate the tracker would aim at, no lead).
+                if (tracker.active()) {
+                    const auto& xs = tracker.x();
+                    const int k = tracker.bestArmorIndex(xs);
+                    const cv::Vec3d ep = tracker.armorPosition(xs, k);
+                    dump << ',' << std::setprecision(6) << ep[0] << ',' << ep[1] << ',' << ep[2] << ','
+                         << tracker.armorYaw(xs, k);
+                } else {
+                    dump << ",,,,";
+                }
+                // Normalised innovation squared of this frame's update (4 dof: position + yaw),
+                // empty when nothing was matched: its mean should be ~4 if the noise model is right.
+                dump << ',';
+                if (tracker.matched_count > 0) dump << std::setprecision(4) << tracker.last_nis;
                 dump << '\n';
             }
             if (no_gui || (total % 25 == 0) || !obs.armors.empty()) {
