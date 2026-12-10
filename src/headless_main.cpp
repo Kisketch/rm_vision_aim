@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <sched.h>
 #include <time.h>
 
 #include "autoaim/config.hpp"
@@ -126,6 +127,14 @@ void warmUp(autoaim::Pipeline& pipe) {
     for (int i = 0; i < 3; ++i) {
         (void)pipe.detector().detect(plate);
         (void)pipe.detector().detect(empty);
+    }
+    // Make the parallel backend start all its workers now (they are created lazily), so that
+    // real-time mode can find and promote them before the camera SDK adds its own threads.
+    for (int k = 0; k < 4; ++k) {
+        cv::parallel_for_(cv::Range(0, 4 * cv::getNumThreads()), [](const cv::Range& r) {
+            volatile double x = 0.0;
+            for (int i = 0; i < 20000 * (r.end - r.start); ++i) x = x + i;
+        });
     }
 }
 
@@ -301,6 +310,11 @@ int main(int argc, char** argv) {
     const autoaim::RobotTracker& tracker = pipe.tracker();
     const double predict_sec = predict_ms * 1e-3;
     warmUp(pipe);
+
+    // The fallback search waits on the OpenCV (TBB) worker pool, started by the warm-up at normal
+    // priority. In real-time mode the workers are promoted to the processing thread's priority
+    // now, before the camera SDK starts its own threads (which stay at normal priority).
+    if (rt.realtime) report(autoaim::setOtherThreadsPolicy(SCHED_FIFO, rt.rt_priority));
 
     // 2./3. Real-time priority and memory locking once the working set exists.
     const auto enterRealtime = [&]() {

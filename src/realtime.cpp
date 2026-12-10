@@ -6,6 +6,9 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <dirent.h>
+#include <sys/syscall.h>
+
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -97,6 +100,33 @@ RealtimeStatus setRealtimePriority(int priority) {
                        "); still running at normal priority. Grant it with "
                        "'sudo setcap cap_sys_nice,cap_ipc_lock=ep <this binary>' or an "
                        "'<user> - rtprio 90' line in /etc/security/limits.conf (then log in again)"};
+}
+
+RealtimeStatus setOtherThreadsPolicy(int policy, int priority) {
+    const long self = syscall(SYS_gettid);
+    DIR* dir = opendir("/proc/self/task");
+    if (!dir) return {false, "thread policy: cannot list /proc/self/task"};
+    int changed = 0, failed = 0, first_err = 0;
+    while (const dirent* e = readdir(dir)) {
+        if (e->d_name[0] == '.') continue;
+        const long tid = std::strtol(e->d_name, nullptr, 10);
+        if (tid <= 0 || tid == self) continue;
+        sched_param sp{};
+        sp.sched_priority = priority;
+        if (sched_setscheduler(static_cast<pid_t>(tid), policy, &sp) == 0) {
+            ++changed;
+        } else {
+            if (!first_err) first_err = errno;
+            ++failed;
+        }
+    }
+    closedir(dir);
+    const std::string what = policy == SCHED_FIFO ? "SCHED_FIFO priority " + std::to_string(priority)
+                                                  : "policy " + std::to_string(policy);
+    if (failed == 0)
+        return {true, what + " on " + std::to_string(changed) + " worker thread(s) (OpenCV/TBB pool)"};
+    return {false, what + " on worker threads: " + std::to_string(failed) + " failed (" +
+                       std::strerror(first_err) + "), " + std::to_string(changed) + " changed"};
 }
 
 RealtimeStatus lockMemory() {

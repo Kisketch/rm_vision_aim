@@ -25,6 +25,12 @@
 
 #include <pthread.h>
 #include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <sstream>
+#include <thread>
 
 namespace {
 
@@ -555,6 +561,18 @@ void testPoseRecoversRoll() {
     }
 }
 
+// Scheduling policy of one thread of this process (field 41 of /proc/self/task/TID/stat).
+int threadPolicy(long tid) {
+    std::ifstream f("/proc/self/task/" + std::to_string(tid) + "/stat");
+    std::string s;
+    std::getline(f, s);
+    std::istringstream is(s.substr(s.rfind(')') + 2));
+    std::string tok;
+    for (int field = 3; is >> tok; ++field)  // the first token after "(comm) " is field 3
+        if (field == 41) return std::stoi(tok);
+    return -1;
+}
+
 void testRealtimeHelpers() {
     std::vector<int> cpus;
     CHECK(autoaim::parseCpuList("2,3", cpus) && cpus == std::vector<int>({2, 3}));
@@ -563,6 +581,24 @@ void testRealtimeHelpers() {
     CHECK(!autoaim::parseCpuList("3-1", cpus));
     CHECK(!autoaim::parseCpuList("a,b", cpus));
 
+    // Other threads get the policy (SCHED_BATCH needs no privilege; SCHED_FIFO uses the same path).
+    {
+        std::atomic<long> tid{0};
+        std::atomic<bool> done{false};
+        std::thread worker([&] {
+            tid = syscall(SYS_gettid);
+            while (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+        while (!tid) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto st = autoaim::setOtherThreadsPolicy(SCHED_BATCH, 0);
+        CHECK(st.ok);
+        CHECK(threadPolicy(tid) == SCHED_BATCH);
+        CHECK(threadPolicy(syscall(SYS_gettid)) != SCHED_BATCH);  // the caller is left alone
+        autoaim::setOtherThreadsPolicy(SCHED_OTHER, 0);
+        CHECK(threadPolicy(tid) == SCHED_OTHER);
+        done = true;
+        worker.join();
+    }
 
     // Pin this thread to CPU 0, then restore its original mask.
     cpu_set_t original;
