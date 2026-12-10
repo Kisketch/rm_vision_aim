@@ -217,7 +217,8 @@ void printUsage(const char* argv0) {
               << "  --rt                  SCHED_FIFO for the processing thread (runtime.realtime)\n"
               << "  --rt-priority N       its priority, 1-99 (runtime.rt_priority, default 50)\n"
               << "  --cpus LIST           pin to CPUs, e.g. 2,3 or 2-3 (runtime.cpu_affinity)\n"
-              << "  --lock-memory         mlockall after warm-up (runtime.lock_memory)\n";
+              << "  --lock-memory         mlockall after warm-up (runtime.lock_memory)\n"
+              << "  --quiet               no per-frame lines (terminal output can block a real-time loop)\n";
 }
 
 }  // namespace
@@ -233,7 +234,7 @@ int main(int argc, char** argv) {
     int iters = 200;
     double pace_hz = 0.0;
     bool self_test = false;
-    bool rt_flag = false, lock_flag = false;
+    bool rt_flag = false, lock_flag = false, quiet = false;
     int rt_priority_arg = 0;
     std::string cpus_arg;
 
@@ -250,6 +251,7 @@ int main(int argc, char** argv) {
         else if (k == "--rt-priority" && i + 1 < argc) rt_priority_arg = std::atoi(argv[++i]);
         else if (k == "--cpus" && i + 1 < argc) cpus_arg = argv[++i];
         else if (k == "--lock-memory") lock_flag = true;
+        else if (k == "--quiet") quiet = true;
         else if (k == "-h" || k == "--help") {
             printUsage(argv[0]);
             return 0;
@@ -355,7 +357,7 @@ int main(int argc, char** argv) {
         total.algo.add(algo_ms);
         const bool has_armors = !obs.armors.empty();
 
-        if ((count % 48 == 0) || has_armors) {
+        if (!quiet && ((count % 48 == 0) || has_armors)) {
             const double lead =
                 std::clamp(autoaim::MvsCamera::steadyNow() - stamp, 0.0, 0.1) + predict_sec;
             std::cout << "[F" << count << "] state=" << autoaim::toString(tracker.state())

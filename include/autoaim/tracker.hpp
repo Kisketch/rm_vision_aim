@@ -25,7 +25,12 @@ public:
     RobotTracker(const TrackerConfig& cfg, const CameraModel& camera);
 
     void update(const FrameObservations& frame);
-    void reset() { state_ = TrackState::LOST; }
+    // Forget the target completely: the next init() must not carry the old target's velocity.
+    void reset() {
+        state_ = TrackState::LOST;
+        x_ = Vec::all(0);
+        tracking_frames_ = 0;
+    }
 
     TrackState state() const { return state_; }
     bool active() const { return state_ == TrackState::TRACKING || state_ == TrackState::TEMP_LOST; }

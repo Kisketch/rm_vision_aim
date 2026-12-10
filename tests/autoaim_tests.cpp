@@ -230,9 +230,22 @@ void testConfigUnknownKeysAndValidation() {
     CHECK(unknown.empty());
 
     const auto path = std::filesystem::temp_directory_path() / "autoaim_test_config.yaml";
+    const char* kCam = "camera:\n   fx: 1748.6\n   fy: 1748.6\n   cx: 705.5\n   cy: 553.5\n";
+    // Missing intrinsics are an error, never a silent built-in guess.
     {
         std::ofstream f(path);
-        f << "%YAML:1.0\n---\ndetector:\n   min_light_lenght: 9.\n   fallback_threads: 2\n"
+        f << "%YAML:1.0\n---\ncamera:\n   fx: 1748.6\n   fy: 1748.6\n   cx: 705.5\n";
+    }
+    bool threw = false;
+    try {
+        autoaim::Config::load(path.string(), &unknown);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
+    {
+        std::ofstream f(path);
+        f << "%YAML:1.0\n---\n" << kCam << "detector:\n   min_light_lenght: 9.\n   fallback_threads: 2\n"
              "tracker:\n   q_xyz: 0.3\nextras:\n   foo: 1\n";
     }
     autoaim::Config cfg = autoaim::Config::load(path.string(), &unknown);
@@ -255,7 +268,7 @@ void testConfigUnknownKeysAndValidation() {
     // runtime section: read, unknown-key free, validated
     {
         std::ofstream f(path);
-        f << "%YAML:1.0\n---\nruntime:\n   realtime: 1\n   rt_priority: 70\n   cpu_affinity: [2, 3]\n"
+        f << "%YAML:1.0\n---\n" << kCam << "runtime:\n   realtime: 1\n   rt_priority: 70\n   cpu_affinity: [2, 3]\n"
              "   lock_memory: 1\n";
     }
     autoaim::Config rcfg = autoaim::Config::load(path.string(), &unknown);

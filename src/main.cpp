@@ -857,6 +857,9 @@ int main(int argc, char** argv) {
                          " [--dump <per-frame.csv>] [--predict-ms 150] [--display-scale 0.75] [--max-frames N] [--no-gui]"
                          " [--dashboard] [--benchmark]\n";
             return 0;
+        } else {
+            std::cerr << "Unknown or incomplete option: " << k << " (see --help)\n";
+            return 2;
         }
     }
 

@@ -24,3 +24,6 @@ SHA256SUMS.txt
 !data/images/*.jpg
 !docs/assets/*.jpg
 !.gitkeep
+
+# eval_suite.py default dump directory
+outputs/eval_run/

@@ -437,7 +437,11 @@ bool RobotTracker::updateWith(const ArmorObservation& obs, int k, double& nis_po
                 wrapAngle(obs.yaw - phi));
     const cv::Matx<double, 4, 4> R = measurementNoise(obs);
     const cv::Matx<double, 4, 4> S = H * P_ * H.t() + R;
-    const cv::Matx<double, 4, 4> Si = S.inv(cv::DECOMP_CHOLESKY);
+    bool s_ok = false;
+    const cv::Matx<double, 4, 4> Si = S.inv(cv::DECOMP_CHOLESKY, &s_ok);
+    // A non positive-definite innovation covariance (numerical breakdown) makes inv() return
+    // zeros; applying that would silently skip the update and report NIS = 0. Refuse instead.
+    if (!s_ok) return false;
     last_nis = (y.t() * Si * y)(0);
     // Yaw part of the innovation, normalised by its own variance (1 dof).
     last_nis_yaw = S(3, 3) > 1e-12 ? y[3] * y[3] / S(3, 3) : 1.0;
@@ -446,7 +450,9 @@ bool RobotTracker::updateWith(const ArmorObservation& obs, int k, double& nis_po
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) S3(a, b) = S(a, b);
         const cv::Vec3d y3(y[0], y[1], y[2]);
-        nis_pos = (y3.t() * S3.inv(cv::DECOMP_CHOLESKY) * y3)(0);
+        bool ok3 = false;
+        const cv::Matx33d S3i = S3.inv(cv::DECOMP_CHOLESKY, &ok3);
+        nis_pos = ok3 ? (y3.t() * S3i * y3)(0) : last_nis;
     }
     const cv::Matx<double, N, 4> K = P_ * H.t() * Si;
     x_ += K * y;
@@ -534,7 +540,10 @@ void RobotTracker::update(const FrameObservations& frame) {
             cv::Matx33d S = H * P_ * H.t();
             for (int a = 0; a < 3; ++a)
                 for (int b = 0; b < 3; ++b) S(a, b) += R(a, b);
-            const double d2 = (dp.t() * S.inv(cv::DECOMP_CHOLESKY) * dp)(0);
+            bool s_ok = false;
+            const cv::Matx33d Si = S.inv(cv::DECOMP_CHOLESKY, &s_ok);
+            if (!s_ok) continue;
+            const double d2 = (dp.t() * Si * dp)(0);
             const double score = d2 + 4.0 * dyaw * dyaw;
             if (!std::isfinite(score)) continue;
 
@@ -565,7 +574,7 @@ void RobotTracker::update(const FrameObservations& frame) {
             }
         }
         double nis_pos = 0;
-        updateWith(frame.armors[p.obs], p.k, nis_pos);
+        if (!updateWith(frame.armors[p.obs], p.k, nis_pos)) continue;
         if (cfg_.obs_freeze_scale < 1.0) match_hist_.emplace_back(frame.stamp, p.k);
         nis_sum += nis_pos;
         nis_yaw_sum += last_nis_yaw;  // written by updateWith for this match

@@ -378,7 +378,7 @@ bool skipField(const uint8_t* data, std::size_t end, std::size_t& pos, uint32_t 
             pos += 8;
             return true;
         case 2:
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             pos += static_cast<std::size_t>(len);
             return true;
         case 5:
@@ -418,7 +418,7 @@ bool parseTensorProto(const uint8_t* data, std::size_t start, std::size_t end, s
             out.dims.push_back(static_cast<int64_t>(d));
         } else if (fn == 1 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             const std::size_t sub_end = pos + static_cast<std::size_t>(len);
             while (pos < sub_end) {
                 uint64_t d = 0;
@@ -437,7 +437,7 @@ bool parseTensorProto(const uint8_t* data, std::size_t start, std::size_t end, s
             pos += 4;
         } else if (fn == 4 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end || (len % 4) != 0) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos || (len % 4) != 0) return false;
             const std::size_t cnt = static_cast<std::size_t>(len / 4);
             const std::size_t old_n = out.vals.size();
             out.vals.resize(old_n + cnt);
@@ -445,12 +445,12 @@ bool parseTensorProto(const uint8_t* data, std::size_t start, std::size_t end, s
             pos += static_cast<std::size_t>(len);
         } else if (fn == 8 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             name.assign(reinterpret_cast<const char*>(data + pos), static_cast<std::size_t>(len));
             pos += static_cast<std::size_t>(len);
         } else if (fn == 9 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             raw_pos = pos;
             raw_len = static_cast<std::size_t>(len);
             pos += raw_len;
@@ -475,19 +475,19 @@ bool parseNodeProto(const uint8_t* data, std::size_t start, std::size_t end, Onn
         const uint32_t wt = static_cast<uint32_t>(tag & 7u);
         if (fn == 1 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             node.inputs.emplace_back(reinterpret_cast<const char*>(data + pos),
                                      static_cast<std::size_t>(len));
             pos += static_cast<std::size_t>(len);
         } else if (fn == 4 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             node.op_type.assign(reinterpret_cast<const char*>(data + pos),
                                 static_cast<std::size_t>(len));
             pos += static_cast<std::size_t>(len);
         } else if (fn == 5 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             const std::size_t a_end = pos + static_cast<std::size_t>(len);
             std::string aname;
             float af = 0.f;
@@ -500,7 +500,7 @@ bool parseNodeProto(const uint8_t* data, std::size_t start, std::size_t end, Onn
                 const uint32_t awt = static_cast<uint32_t>(atag & 7u);
                 if (afn == 1 && awt == 2) {
                     uint64_t alen = 0;
-                    if (!readVarint(data, a_end, pos, alen) || pos + alen > a_end) return false;
+                    if (!readVarint(data, a_end, pos, alen) || alen > a_end - pos) return false;
                     aname.assign(reinterpret_cast<const char*>(data + pos),
                                  static_cast<std::size_t>(alen));
                     pos += static_cast<std::size_t>(alen);
@@ -555,7 +555,7 @@ bool TinyOnnxMlp::load(const std::string& onnx_path) {
         const uint32_t wt = static_cast<uint32_t>(tag & 7u);
         if (fn == 7 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, end, pos, len) || pos + len > end) return false;
+            if (!readVarint(data, end, pos, len) || len > end - pos) return false;
             graph_start = pos;
             graph_end = pos + static_cast<std::size_t>(len);
             break;
@@ -574,14 +574,14 @@ bool TinyOnnxMlp::load(const std::string& onnx_path) {
         const uint32_t wt = static_cast<uint32_t>(tag & 7u);
         if (fn == 1 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, graph_end, pos, len) || pos + len > graph_end) return false;
+            if (!readVarint(data, graph_end, pos, len) || len > graph_end - pos) return false;
             OnnxNode node;
             if (!parseNodeProto(data, pos, pos + static_cast<std::size_t>(len), node)) return false;
             nodes.push_back(std::move(node));
             pos += static_cast<std::size_t>(len);
         } else if (fn == 5 && wt == 2) {
             uint64_t len = 0;
-            if (!readVarint(data, graph_end, pos, len) || pos + len > graph_end) return false;
+            if (!readVarint(data, graph_end, pos, len) || len > graph_end - pos) return false;
             std::string name;
             OnnxTensor tensor;
             if (!parseTensorProto(data, pos, pos + static_cast<std::size_t>(len), name, tensor))
@@ -633,7 +633,17 @@ bool TinyOnnxMlp::load(const std::string& onnx_path) {
             max_dim = std::max(max_dim, layer.out_dim);
             layers_.push_back(std::move(layer));
         } else if (n.op_type == "Relu") {
-            if (!layers_.empty()) layers_.back().relu = true;
+            if (layers_.empty()) return false;
+            layers_.back().relu = true;
+        } else if (n.op_type == "Flatten" || n.op_type == "Reshape" || n.op_type == "Identity") {
+            // Shape-only: the input is already the flat 784-vector of the 28x28 image.
+        } else if (n.op_type == "Softmax") {
+            // forward() applies the softmax itself (the confidence is its maximum).
+        } else {
+            // Anything else (Sigmoid, BatchNorm, Add, MatMul, Conv...) would be silently skipped
+            // and give wrong scores: refuse the model instead.
+            layers_.clear();
+            return false;
         }
     }
 
@@ -931,7 +941,11 @@ void NumberClassifier::classify(const cv::Mat& bgr, std::vector<ArmorDetection>&
                 rejected->push_back({a, a.corners, a.number, a.confidence, a.number_img, reason});
             }
             if (allow_fallback_) {
-                a.number = "4";
+                // Debug aid: keep the unverified pair. Its label is whatever the classifier read
+                // (never a hard-coded plate number), or "unknown" when that label is not usable.
+                if (a.number == "negative" || a.number.empty() ||
+                    std::find(ignore_.begin(), ignore_.end(), a.number) != ignore_.end())
+                    a.number = "unknown";
                 a.confidence = std::max(a.confidence, 0.5f);
                 kept.push_back(std::move(a));
             }

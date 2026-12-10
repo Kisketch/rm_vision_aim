@@ -81,6 +81,12 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     if (!fs.isOpened()) throw std::runtime_error("cannot open config: " + path);
 
     Section cam(fs, "camera");
+    // Intrinsics belong to one physical camera: a missing value must not silently fall back to
+    // a built-in guess (every distance would be scaled by the wrong focal length).
+    for (const char* k : {"fx", "fy", "cx", "cy"})
+        if (fs["camera"][k].empty())
+            throw std::invalid_argument("invalid config " + path + ": camera." + k +
+                                        " is required (calibrate the camera, see docs/REPRODUCE.md)");
     get(cam, "fx", c.camera.fx);
     get(cam, "fy", c.camera.fy);
     get(cam, "cx", c.camera.cx);

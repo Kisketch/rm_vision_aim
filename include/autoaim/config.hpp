@@ -1,4 +1,8 @@
 // Minimal configuration structs: Camera, Detector, Pose, Tracker (13-state EKF).
+//
+// Every default below equals the validated value in config/blue_plate4.yaml, so a YAML file that
+// leaves a key out gets the tested tuning rather than an untested mix. The camera intrinsics are
+// the exception: they belong to one camera, so Config::load() requires them explicitly.
 #pragma once
 
 #include <opencv2/core.hpp>
@@ -15,7 +19,7 @@ struct CameraConfig {
     std::vector<double> dist{0, 0, 0, 0, 0};
     int device_index = 0;
     double exposure_us = 2500.0;
-    double gain_db = 12.0;
+    double gain_db = 14.0;
     std::string balance_white_auto = "Off";
     double frame_rate = 47.5;
     // End of exposure -> frame complete on the host (sensor readout + USB transfer), used to
@@ -27,30 +31,30 @@ struct CameraConfig {
 
 struct DetectorConfig {
     Color enemy_color = Color::BLUE;
-    double channel_diff_threshold = 70.0;
+    double channel_diff_threshold = 45.0;
     bool channel_diff_adaptive = false;
     double channel_diff_k = 2.0;
     double channel_diff_min = 35.0;
     double channel_diff_max = 120.0;
     float min_light_length = 8.f;
-    float min_light_aspect = 1.6f, max_light_aspect = 12.f;
-    float min_fill_ratio = 0.40f;
-    float max_light_tilt_deg = 40.f;
-    bool reject_horizontal_lights = true;
+    float min_light_aspect = 1.15f, max_light_aspect = 40.f;
+    float min_fill_ratio = 0.30f;
+    float max_light_tilt_deg = 58.f;
+    bool reject_horizontal_lights = false;
     bool merge_split_lights = true;
     float merge_max_gap_ratio = 0.5f;
-    float max_pair_angle_diff_deg = 12.f;
+    float max_pair_angle_diff_deg = 22.f;
     float pitch_pair_angle_diff_deg = 65.f;
-    float max_length_ratio = 1.7f;
-    float max_center_y_diff = 0.6f;
+    float max_length_ratio = 2.4f;
+    float max_center_y_diff = 1.1f;
     float max_pair_roll_ratio = 0.70f;
-    float min_gap_ratio = 0.15f, max_gap_ratio = 3.2f;
-    float min_plate_ratio = 1.1f, max_plate_ratio = 5.0f;
+    float min_gap_ratio = 0.08f, max_gap_ratio = 10.5f;
+    float min_plate_ratio = 0.65f, max_plate_ratio = 12.0f;
     float large_plate_ratio = 3.2f;
     bool reject_contained_lights = true;
     bool refine_corners = true;
     std::string model_path, label_path;
-    double classify_threshold = 0.7;
+    double classify_threshold = 0.55;
     std::vector<std::string> ignore_classes = {"negative"};
     bool saturated_core_merge = true;
     double saturated_core_gray = 220.0;
@@ -62,9 +66,9 @@ struct DetectorConfig {
     bool lowlight_number_enhance = true;
     bool allow_unclassified_fallback = false;
     bool single_light_enable = true;
-    bool single_light_track_only = true;
+    bool single_light_track_only = false;
     float single_light_min_len = 16.f;
-    double single_light_conf_cold = 0.85;
+    double single_light_conf_cold = 0.94;
     double single_light_conf_track = 0.70;
     bool single_light_shear_enable = true;
     float single_light_bezel_shift = 0.55f;
@@ -89,7 +93,7 @@ struct PoseConfig {
     bool optimize_yaw = true;
     double armor_pitch_deg = 15.0;
     double yaw_search_range_deg = 85.0;
-    double yaw_gain = 1.3;
+    double yaw_gain = 1.0;
     double small_light_width = 0.135;
     double small_light_height = 0.055;
     double large_light_width = 0.225;
@@ -102,15 +106,15 @@ struct PoseConfig {
 };
 
 struct TrackerConfig {
-    int armors_num = 4;
+    int armors_num = 1;  // 1 = single-plate bench mode, 4 = whole robot (spinning top)
     double max_match_distance = 0.35;
-    double max_match_yaw_diff = 1.0;
-    int tracking_thres = 3;
+    double max_match_yaw_diff = 1.2;
+    int tracking_thres = 2;
     double tracking_thres_time = 0.0;
     double lost_time_thres = 0.4;
-    int lost_grace_frames = 0;
+    int lost_grace_frames = 4;
     double lost_grace_time = 0.0;
-    double q_xyz = 0.5;
+    double q_xyz = 0.25;
     double q_yaw = 3.0;
     double q_yaw_walk = 0.05;
     bool q_yaw_adapt = true;
@@ -129,7 +133,7 @@ struct TrackerConfig {
     double nis_ema_alpha = 0.2;
     double nis_rise_alpha = 0.55;
     double nis_manoeuvre_thres = 7.5;
-    double singer_tau = 0.3;
+    double singer_tau = 0.0;
     double acc_tau = 0.18;
     double ca_model = 0.0;
     bool carry_velocity = true;
