@@ -961,7 +961,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,roll,reproj,state,"
-                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z,ekf_x,ekf_y,ekf_z,ekf_yaw\n";
+                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z,ekf_x,ekf_y,ekf_z,ekf_yaw,nis\n";
         }
         std::vector<double> algo_hist;
         std::vector<int> cls_hist;
@@ -1032,6 +1032,10 @@ int main(int argc, char** argv) {
                 } else {
                     dump << ",,,,";
                 }
+                // Normalised innovation squared of this frame's update (4 dof: position + yaw),
+                // empty when nothing was matched: its mean should be ~4 if the noise model is right.
+                dump << ',';
+                if (tracker.matched_count > 0) dump << std::setprecision(4) << tracker.last_nis;
                 dump << '\n';
             }
             if (no_gui || (total % 25 == 0) || !obs.armors.empty()) {
