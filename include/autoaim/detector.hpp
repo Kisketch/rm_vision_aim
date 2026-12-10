@@ -184,6 +184,7 @@ private:
     mutable std::vector<uint8_t> morph_vec2_;
     mutable std::vector<uint8_t> even_hit_;
     mutable std::vector<uint8_t> row_has_fg_;
+    mutable std::vector<int> row_x0_, row_x1_;  // first / last foreground column per row
     mutable std::vector<std::vector<cv::Point>> contours_buf_;
 };
 

@@ -1,5 +1,7 @@
 #include "autoaim/detector.hpp"
 
+#include "autoaim/area_resize.hpp"
+
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -8,8 +10,77 @@
 #include <fstream>
 #include <unordered_map>
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+#if defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
+
 namespace autoaim {
 namespace {
+
+// Channel-difference test of 16 BGR pixels at once: 0xFF where p[hi] - p[lo] > t, else 0 --
+// exactly the scalar `int(p[hi]) - p[lo] > t` (t >= 0), via a 3-way deinterleave and a
+// saturating subtraction (hi < lo saturates to 0, which is never > t).
+#if defined(__SSSE3__)
+struct ChannelDiff16 {
+    __m128i hi_m[3], lo_m[3], t;
+    ChannelDiff16(int hi, int lo, int thr) : t(_mm_set1_epi8(static_cast<char>(thr))) {
+        alignas(16) uint8_t m[3][16];
+        for (int c : {hi, lo}) {
+            for (int b = 0; b < 3; ++b)
+                for (int i = 0; i < 16; ++i) {
+                    const int idx = 3 * i + c - 16 * b;
+                    m[b][i] = (idx >= 0 && idx < 16) ? static_cast<uint8_t>(idx) : 0x80;
+                }
+            __m128i* dst = (c == hi) ? hi_m : lo_m;
+            for (int b = 0; b < 3; ++b) dst[b] = _mm_load_si128(reinterpret_cast<const __m128i*>(m[b]));
+        }
+    }
+    __m128i mask(const uint8_t* p) const {
+        const __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i b1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16));
+        const __m128i b2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 32));
+        const __m128i h = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(b0, hi_m[0]), _mm_shuffle_epi8(b1, hi_m[1])),
+                                       _mm_shuffle_epi8(b2, hi_m[2]));
+        const __m128i l = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(b0, lo_m[0]), _mm_shuffle_epi8(b1, lo_m[1])),
+                                       _mm_shuffle_epi8(b2, lo_m[2]));
+        const __m128i over = _mm_subs_epu8(_mm_subs_epu8(h, l), t);  // > 0 iff h - l > t
+        return _mm_xor_si128(_mm_cmpeq_epi8(over, _mm_setzero_si128()), _mm_set1_epi8(-1));
+    }
+};
+
+// Whether any pixel of a BGR row has p[hi] - p[lo] > t (the pre-scan only needs yes / no). The
+// row is read twice, the second time 2 bytes further, which puts each pixel's B and R in the
+// same lane (every third lane, starting at a pixel); a saturating subtraction then gives the
+// channel difference in place without deinterleaving.
+bool rowHasChannelDiff(const uint8_t* row, int cols, int hi, int lo, int t) {
+    static const __m128i kLane[3] = {
+        _mm_setr_epi8(-1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1),
+        _mm_setr_epi8(0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0),
+        _mm_setr_epi8(0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0)};
+    const __m128i tv = _mm_set1_epi8(static_cast<char>(t));
+    const bool blue = hi == 0;  // B - R, else R - B (hi = 2, lo = 0)
+    const int bytes = 3 * cols;
+    int b = 0;
+    // Each 48-byte block = 16 pixels; the shifted load reads 2 bytes past it, so stop one block
+    // early when the row ends there.
+    for (; b + 50 <= bytes; b += 48) {
+        __m128i any = _mm_setzero_si128();
+        for (int k = 0; k < 3; ++k) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + b + 16 * k));
+            const __m128i w = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + b + 16 * k + 2));
+            const __m128i d = blue ? _mm_subs_epu8(v, w) : _mm_subs_epu8(w, v);
+            any = _mm_or_si128(any, _mm_and_si128(_mm_subs_epu8(d, tv), kLane[k]));
+        }
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) != 0xFFFF) return true;
+    }
+    for (int x = b / 3; x < cols; ++x)
+        if (static_cast<int>(row[3 * x + hi]) - row[3 * x + lo] > t) return true;
+    return false;
+}
+#endif
 
 float longAxisTiltDeg(const cv::Point2f& top, const cv::Point2f& bottom) {
     return static_cast<float>(std::atan2(std::abs(top.x - bottom.x), std::abs(top.y - bottom.y)) *
@@ -145,17 +216,71 @@ struct DigitBox {
     double score = 0.0;
 };
 
-// Locate high-local-contrast achromatic white digits surrounded by dark armor plastic.
-bool findDigitBoxes(const cv::Mat& bgr, const cv::Rect& search_raw, double min_w, double max_w,
-                    double min_h, double max_h, std::vector<DigitBox>& out) {
+// The digit search works on its crop shrunk to <= 240 px wide. Shrinking is the slowest step of
+// the search, so it is split out: the crops of several searches can be shrunk together in row
+// bands on all threads (fillDigitCrops) before the searches themselves run in parallel.
+struct DigitCrop {
+    cv::Rect sr;          // clipped search rectangle; empty = too small to search
+    double s_down = 1.0;  // shrink factor
+    cv::Mat small;        // the shrunk crop (a view of the frame when not shrunk)
+    bool banded = false;  // small is allocated and filled by fillDigitCropRows
+};
+
+DigitCrop makeDigitCrop(const cv::Mat& bgr, const cv::Rect& search_raw) {
+    DigitCrop c;
+    c.sr = search_raw & cv::Rect(0, 0, bgr.cols, bgr.rows);
+    if (c.sr.width < 16 || c.sr.height < 12) {
+        c.sr = cv::Rect();
+        return c;
+    }
+    c.s_down = (c.sr.width > 240) ? (240.0 / c.sr.width) : 1.0;
+    const cv::Mat sub = bgr(c.sr);
+    if (c.s_down < 0.99) {
+        // Same pixels as cv::resize(INTER_AREA), about twice as fast; OpenCV's own integer-ratio
+        // fast path is used where the exact re-implementation does not apply.
+        c.small.create(resizeAreaSize(sub.size(), c.s_down), CV_8UC3);
+        c.banded = resizeAreaExactRows(sub, c.small, c.s_down, 0, 0);
+        if (!c.banded) cv::resize(sub, c.small, cv::Size(), c.s_down, c.s_down, cv::INTER_AREA);
+    } else {
+        c.small = sub;
+    }
+    return c;
+}
+
+void fillDigitCropRows(const cv::Mat& bgr, DigitCrop& c, int row0, int row1) {
+    if (c.banded) resizeAreaExactRows(bgr(c.sr), c.small, c.s_down, row0, row1);
+}
+
+// Shrinks every crop, splitting each into row bands so that all threads take part.
+void fillDigitCrops(const cv::Mat& bgr, std::vector<DigitCrop*>& crops) {
+    struct Band {
+        DigitCrop* c;
+        int r0, r1;
+    };
+    std::vector<Band> bands;
+    for (DigitCrop* c : crops) {
+        if (!c->banded) continue;
+        const int rows = c->small.rows, step = std::max(16, rows / 6);
+        for (int r = 0; r < rows; r += step) bands.push_back({c, r, std::min(rows, r + step)});
+    }
+    if (bands.size() <= 1) {
+        for (const Band& b : bands) fillDigitCropRows(bgr, *b.c, b.r0, b.r1);
+        return;
+    }
+    cv::parallel_for_(cv::Range(0, static_cast<int>(bands.size())), [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) fillDigitCropRows(bgr, *bands[i].c, bands[i].r0, bands[i].r1);
+    }, static_cast<double>(bands.size()));
+}
+
+// Locate high-local-contrast achromatic white digits surrounded by dark armor plastic, in a crop
+// prepared (and filled) by makeDigitCrop / fillDigitCrop*.
+bool findDigitBoxesIn(const DigitCrop& crop, double min_w, double max_w, double min_h, double max_h,
+                      std::vector<DigitBox>& out) {
     out.clear();
-    const cv::Rect sr = search_raw & cv::Rect(0, 0, bgr.cols, bgr.rows);
-    if (sr.width < 16 || sr.height < 12) return false;
-    const cv::Mat sub = bgr(sr);
-    const double s_down = (sr.width > 240) ? (240.0 / sr.width) : 1.0;
-    cv::Mat sub_s;
-    if (s_down < 0.99) cv::resize(sub, sub_s, cv::Size(), s_down, s_down, cv::INTER_AREA);
-    else sub_s = sub;
+    if (crop.sr.empty()) return false;
+    const cv::Rect sr = crop.sr;
+    const double s_down = crop.s_down;
+    const cv::Mat& sub_s = crop.small;
 
     // Fused pass: achromatic white component with colored LED glare rejection (|B - R| > 28).
     cv::Mat w_s(sub_s.rows, sub_s.cols, CV_8UC1);
@@ -238,6 +363,13 @@ bool findDigitBoxes(const cv::Mat& bgr, const cv::Rect& search_raw, double min_w
     std::sort(out.begin(), out.end(),
               [](const DigitBox& a, const DigitBox& b) { return a.score > b.score; });
     return !out.empty();
+}
+
+bool findDigitBoxes(const cv::Mat& bgr, const cv::Rect& search_raw, double min_w, double max_w,
+                    double min_h, double max_h, std::vector<DigitBox>& out) {
+    DigitCrop crop = makeDigitCrop(bgr, search_raw);
+    fillDigitCropRows(bgr, crop, 0, crop.small.rows);
+    return findDigitBoxesIn(crop, min_w, max_w, min_h, max_h, out);
 }
 
 Light makeSynthBar(const cv::Point2f& c, float hh, Color color, const Light* ref_bar,
@@ -1040,17 +1172,29 @@ std::vector<Light> Detector::findLights(const cv::Mat& bgr, cv::Mat& mask,
         // touches at least one even row, so empty frames skip threshold + morphology + contours.
         const int n_even = (rows + 1) / 2;
         if (static_cast<int>(even_hit_.size()) < n_even) even_hit_.resize(n_even);
+#if defined(__SSSE3__)
+        const ChannelDiff16 simd(hi, lo, t);
+        // Vectorised, the two scans take ~30 us each on one thread, less than handing them to
+        // the OpenCV pool and waking it every frame (measured 82 -> 57 us on 055806); staying on
+        // the calling thread also keeps a real-time caller from waiting on normal-priority workers.
+        constexpr std::size_t kSerialBytes = static_cast<std::size_t>(-1);
+#else
+        constexpr std::size_t kSerialBytes = 120000;
+#endif
         auto scanEvenRange = [&](int ks, int ke) {
             for (int k = ks; k < ke; ++k) {
                 const uchar* src = bgr.ptr<uchar>(2 * k);
                 int hit = 0;
-                for (int x = 0; x < cols; ++x) {
-                    hit |= (static_cast<int>(src[3 * x + hi]) - src[3 * x + lo] > t);
-                }
+#if defined(__SSSE3__)
+                hit = rowHasChannelDiff(src, cols, hi, lo, t);
+#else
+                for (int x = 0; x < cols && !hit; ++x)
+                    hit = (static_cast<int>(src[3 * x + hi]) - src[3 * x + lo] > t);
+#endif
                 even_hit_[static_cast<std::size_t>(k)] = static_cast<uint8_t>(hit);
             }
         };
-        if (need_bytes <= 120000) {
+        if (need_bytes <= kSerialBytes) {
             scanEvenRange(0, n_even);
         } else {
             cv::parallel_for_(cv::Range(0, n_even), [&](const cv::Range& range) {
@@ -1077,23 +1221,44 @@ std::vector<Light> Detector::findLights(const cv::Mat& bgr, cv::Mat& mask,
         const int y0 = std::max(0, 2 * first_k - 4);
         const int y1 = std::min(rows, 2 * last_k + 5);
         if (static_cast<int>(row_has_fg_.size()) < rows) row_has_fg_.resize(rows);
+        if (static_cast<int>(row_x0_.size()) < rows) row_x0_.resize(rows);
+        if (static_cast<int>(row_x1_.size()) < rows) row_x1_.resize(rows);
         std::fill(row_has_fg_.begin() + y0, row_has_fg_.begin() + y1, 0);
 
+        // Thresholds the band and records each row's first / last foreground column, so the
+        // horizontal extent needs no second pass over the mask.
         auto threshBand = [&](int ys, int ye) {
             for (int y = ys; y < ye; ++y) {
                 const uchar* src = bgr.ptr<uchar>(y);
                 uchar* dst = mask_buf.ptr<uchar>(y);
-                uchar rhit = 0;
-                for (int x = 0; x < cols; ++x) {
+                int first = -1, last = -1;
+                int x = 0;
+#if defined(__SSSE3__)
+                for (; x + 16 <= cols; x += 16) {
+                    const __m128i m = simd.mask(src + 3 * x);
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x), m);
+                    const int bits = _mm_movemask_epi8(m);
+                    if (bits) {
+                        if (first < 0) first = x + __builtin_ctz(static_cast<unsigned>(bits));
+                        last = x + 31 - __builtin_clz(static_cast<unsigned>(bits));
+                    }
+                }
+#endif
+                for (; x < cols; ++x) {
                     const uchar v =
                         (static_cast<int>(src[3 * x + hi]) - src[3 * x + lo] > t) ? 255 : 0;
                     dst[x] = v;
-                    rhit |= v;
+                    if (v) {
+                        if (first < 0) first = x;
+                        last = x;
+                    }
                 }
-                row_has_fg_[static_cast<std::size_t>(y)] = rhit;
+                row_has_fg_[static_cast<std::size_t>(y)] = first >= 0 ? 255 : 0;
+                row_x0_[static_cast<std::size_t>(y)] = first;
+                row_x1_[static_cast<std::size_t>(y)] = last;
             }
         };
-        if (static_cast<std::size_t>(y1 - y0) * cols <= 120000) {
+        if (static_cast<std::size_t>(y1 - y0) * cols <= kSerialBytes) {
             threshBand(y0, y1);
         } else {
             cv::parallel_for_(cv::Range(y0, y1), [&](const cv::Range& range) {
@@ -1107,13 +1272,8 @@ std::vector<Light> Detector::findLights(const cv::Mat& bgr, cv::Mat& mask,
             if (!row_has_fg_[static_cast<std::size_t>(y)]) continue;
             if (min_y > y) min_y = y;
             max_y = y;
-            const uchar* row = mask_buf.ptr<uchar>(y);
-            int lx = 0;
-            while (lx < min_x && !row[lx]) ++lx;
-            if (lx < min_x) min_x = lx;
-            int rx = cols - 1;
-            while (rx > max_x && !row[rx]) --rx;
-            if (rx > max_x) max_x = rx;
+            min_x = std::min(min_x, row_x0_[static_cast<std::size_t>(y)]);
+            max_x = std::max(max_x, row_x1_[static_cast<std::size_t>(y)]);
         }
         if (max_x < min_x || max_y < min_y) {
             if (want_mask) {
@@ -1436,27 +1596,53 @@ void Detector::refineCorners(const cv::Mat& bgr, Light& light) const {
     // intensity-weighted centroid and covariance. Pixels at or below the mean have weight
     // exactly 0 and add +0.0 to every sum, so skipping them (most of the padded box is dark
     // background) leaves the accumulation order and the result bit-identical.
+    // The bright pixels are found once (16 at a time: for an integer p, p > mean <=> p > floor
+    // of mean) and listed in scan order; both passes walk that list, so every sum adds the same
+    // terms in the same order as a full scan.
+    struct BrightPx {
+        int x, y;
+        double w;
+    };
+    thread_local std::vector<BrightPx> bright;
+    bright.clear();
+    const int floor_mean = static_cast<int>(std::floor(mean));
     double sw = 0, sx = 0, sy = 0;
     for (int y = 0; y < roi.rows; ++y) {
         const uchar* p = roi.ptr<uchar>(y);
-        for (int x = 0; x < roi.cols; ++x) {
+        int x = 0;
+#if defined(__SSE2__)
+        if (floor_mean < 255) {
+            const __m128i lim = _mm_set1_epi8(static_cast<char>(floor_mean + 1));
+            for (; x + 16 <= roi.cols; x += 16) {
+                const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + x));
+                // v >= floor(mean) + 1  <=>  max(v, lim) == v
+                int bits = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(v, lim), v));
+                while (bits) {
+                    const int xi = x + __builtin_ctz(static_cast<unsigned>(bits));
+                    bits &= bits - 1;
+                    const double w = p[xi] - mean;
+                    sw += w, sx += w * xi, sy += w * y;
+                    bright.push_back({xi, y, w});
+                }
+            }
+        } else {
+            x = roi.cols;  // nothing exceeds 255
+        }
+#endif
+        for (; x < roi.cols; ++x) {
             if (!(p[x] > mean)) continue;
             const double w = p[x] - mean;
             sw += w, sx += w * x, sy += w * y;
+            bright.push_back({x, y, w});
         }
     }
     if (sw <= 0) return;
     const double mx = sx / sw, my = sy / sw;
     double cxx = 0, cyy = 0, cxy = 0;
-    for (int y = 0; y < roi.rows; ++y) {
-        const uchar* p = roi.ptr<uchar>(y);
-        for (int x = 0; x < roi.cols; ++x) {
-            if (!(p[x] > mean)) continue;
-            const double w = p[x] - mean;
-            cxx += w * (x - mx) * (x - mx);
-            cyy += w * (y - my) * (y - my);
-            cxy += w * (x - mx) * (y - my);
-        }
+    for (const BrightPx& b : bright) {
+        cxx += b.w * (b.x - mx) * (b.x - mx);
+        cyy += b.w * (b.y - my) * (b.y - my);
+        cxy += b.w * (b.x - mx) * (b.y - my);
     }
     // principal eigenvector of [[cxx cxy][cxy cyy]]
     const double theta = 0.5 * std::atan2(2 * cxy, cxx - cyy);
@@ -1515,7 +1701,7 @@ void Detector::refineCorners(const cv::Mat& bgr, Light& light) const {
         const float s_max = 0.35f * L;
         cv::Point2f acc(0, 0);
         int count = 0;
-        std::vector<float> vals;
+        thread_local std::vector<float> vals;  // reused: no allocation per call
         vals.reserve(static_cast<std::size_t>(s_max) + 3);
         for (int i = -half; i <= half; ++i) {
             const cv::Point2f start = centroid + d * (0.35f * L) + n * static_cast<float>(i);
@@ -1693,6 +1879,8 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
         // classification and template score are pure and run speculatively in parallel.
         struct Hyp {
             float ratio = 0.f;
+            int side = 0;
+            bool evaluated = false;
             bool fully_in = false;
             bool mlp_in = false;
             ArmorDetection cand;
@@ -1701,8 +1889,8 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
             bool dice_eval = false;
             double dice = 0.0;
         };
-        auto evalSet = [&](int side, float sy, const std::vector<float>& rset,
-                           bool& hit_mlp_side) {
+        // The hypotheses of one (side, shear) over a list of ratios; pure geometry, no side effects.
+        auto buildSet = [&](int side, float sy, const std::vector<float>& rset) {
             const cv::Point2f dir = n_right * static_cast<float>(side);
             std::vector<Hyp> hyps;
             hyps.reserve(rset.size());
@@ -1745,6 +1933,7 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
 
                 Hyp hp;
                 hp.ratio = ratio;
+                hp.side = side;
                 hp.fully_in = fully_in;
                 hp.mlp_in = mlp_in;
                 ArmorDetection& cand = hp.cand;
@@ -1771,9 +1960,14 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
                     (cand.corners[0] + cand.corners[1] + cand.corners[2] + cand.corners[3]) * 0.25f;
                 hyps.push_back(std::move(hp));
             }
-
-            const auto eval = [&](std::size_t i) {
-                Hyp& hp = hyps[i];
+            return hyps;
+        };
+        // Classification and template score of one hypothesis: pure, so it may run early and in
+        // parallel; it runs at most once.
+        const auto evalHyp = [&](Hyp& hp) {
+                if (hp.evaluated) return;
+                hp.evaluated = true;
+                const int side = hp.side;
                 ArmorDetection& cand = hp.cand;
                 hp.classified = classifier_.classifyOne(frame, cand);
                 if (!hp.classified) return;
@@ -1794,7 +1988,24 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
                         cfg_.partial_template_max_leak, cfg_.partial_template_min_dice);
                     hp.dice_eval = true;
                 }
-            };
+        };
+        // Evaluates several sets in one parallel batch, ahead of the in-order commit below. Each
+        // batch boundary waits for its slowest hypothesis, so a few large batches finish sooner
+        // than one batch per set; hypotheses past an early exit are evaluated for nothing, which
+        // costs CPU but never changes what is committed.
+        const bool prefetch_sets = fallbackChunk() > 1;
+        const auto prefetch = [&](std::vector<std::vector<Hyp>>& sets) {
+            std::vector<Hyp*> all;
+            for (auto& set : sets)
+                for (Hyp& hp : set) all.push_back(&hp);
+            if (!prefetch_sets || all.size() < 2) return;
+            cv::parallel_for_(cv::Range(0, static_cast<int>(all.size())), [&](const cv::Range& r) {
+                for (int i = r.start; i < r.end; ++i) evalHyp(*all[i]);
+            }, static_cast<double>(all.size()));
+        };
+        // Commits one set in index order with the original early exits; returns true on a
+        // high-confidence stop.
+        auto commitSet = [&](std::vector<Hyp>& hyps, bool& hit_mlp_side) {
             bool stop = false;
             const auto commit = [&](std::size_t i) {
                 Hyp& hp = hyps[i];
@@ -1827,30 +2038,44 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
                 }
                 return true;
             };
-            speculateInOrder(hyps.size(), fallbackChunk(), eval, commit);
+            const bool all_done = std::all_of(hyps.begin(), hyps.end(), [](const Hyp& hp) { return hp.evaluated; });
+            speculateInOrder(hyps.size(), all_done ? 1 : fallbackChunk(),
+                             [&](std::size_t i) { evalHyp(hyps[i]); }, commit);
             return stop;
         };
 
         // Stage 1: pinhole shear sy0 across full ratio list
-        for (int si = 0; si < 2 && !skip_stage1; ++si) {
-            bool hit_side = false;
-            if (evalSet(sides[si], sy0, ratios, hit_side)) break;
-            if (prefer_side != 0 && si == 0 && hit_side) break;
+        if (!skip_stage1) {
+            std::vector<std::vector<Hyp>> s1;
+            s1.push_back(buildSet(sides[0], sy0, ratios));
+            s1.push_back(buildSet(sides[1], sy0, ratios));
+            prefetch(s1);
+            for (int si = 0; si < 2; ++si) {
+                bool hit_side = false;
+                if (commitSet(s1[si], hit_side)) break;
+                if (prefer_side != 0 && si == 0 && hit_side) break;
+            }
         }
 
         // Stage 2: residual shear offsets only on longest bar when Stage 1 didn't hit high-conf MLP
         if (bi == 0 && best_mlp_conf < 0.92f && !sy_stage2.empty()) {
             stage2_ran[bi] = true;
-            for (float sy : sy_stage2) {
+            std::vector<std::vector<Hyp>> s2;
+            for (float sy : sy_stage2)
+                for (int si = 0; si < 2; ++si) s2.push_back(buildSet(sides[si], sy, stage2_ratios));
+            prefetch(s2);
+            std::size_t g = 0;
+            for (std::size_t k = 0; k < sy_stage2.size(); ++k) {
                 bool early = false;
                 for (int si = 0; si < 2; ++si) {
                     bool hit_side = false;
-                    if (evalSet(sides[si], sy, stage2_ratios, hit_side)) {
+                    if (commitSet(s2[g + si], hit_side)) {
                         early = true;
                         break;
                     }
                     if (prefer_side != 0 && si == 0 && hit_side) break;
                 }
+                g += 2;
                 if (early) break;
             }
         }
@@ -1933,10 +2158,22 @@ bool Detector::inferFromTwoLightsDigit(const cv::Mat& frame, const std::vector<L
             tasks.push_back(std::move(t));
         }
     }
+    // Parallel speculation evaluates every task anyway: shrink all their crops first, together.
+    const bool precrop = fallbackChunk() > 1 && tasks.size() > 1;
+    std::vector<DigitCrop> crops;
+    if (precrop) {
+        std::vector<DigitCrop*> ptrs;
+        crops.reserve(tasks.size());
+        for (const PairTask& t : tasks) crops.push_back(makeDigitCrop(frame, t.sr));
+        for (DigitCrop& c : crops) ptrs.push_back(&c);
+        fillDigitCrops(frame, ptrs);
+    }
     const auto eval = [&](std::size_t i) {
         PairTask& t = tasks[i];
         std::vector<DigitBox> dbs;
-        if (!findDigitBoxes(frame, t.sr, t.dx * 0.22, t.dx * 0.88, 6.0, t.pad_y * 1.8, dbs)) return;
+        const bool boxes = precrop ? findDigitBoxesIn(crops[i], t.dx * 0.22, t.dx * 0.88, 6.0, t.pad_y * 1.8, dbs)
+                                   : findDigitBoxes(frame, t.sr, t.dx * 0.22, t.dx * 0.88, 6.0, t.pad_y * 1.8, dbs);
+        if (!boxes) return;
         const std::size_t n_try = std::min<std::size_t>(2, dbs.size());
         t.cands.resize(n_try);
         t.ok.assign(n_try, 0);
@@ -2039,10 +2276,20 @@ bool Detector::inferFromSingleLightDigit(const cv::Mat& frame, const std::vector
         }
         ++bar_idx;
     }
+    const bool precrop = fallbackChunk() > 1 && tasks.size() > 1;
+    std::vector<DigitCrop> crops;
+    if (precrop) {
+        std::vector<DigitCrop*> ptrs;
+        crops.reserve(tasks.size());
+        for (const SideTask& t : tasks) crops.push_back(makeDigitCrop(frame, t.sr));
+        for (DigitCrop& c : crops) ptrs.push_back(&c);
+        fillDigitCrops(frame, ptrs);
+    }
     const auto eval = [&](std::size_t i) {
         SideTask& t = tasks[i];
         std::vector<DigitBox> dbs;
-        t.boxes = findDigitBoxes(frame, t.sr, 18.0, t.est_w * 0.88, 6.0, t.pad_y * 1.8, dbs);
+        t.boxes = precrop ? findDigitBoxesIn(crops[i], 18.0, t.est_w * 0.88, 6.0, t.pad_y * 1.8, dbs)
+                          : findDigitBoxes(frame, t.sr, 18.0, t.est_w * 0.88, 6.0, t.pad_y * 1.8, dbs);
         if (!t.boxes) return;
         const std::size_t n_try = std::min<std::size_t>(2, dbs.size());
         t.cands.resize(n_try);
@@ -2094,9 +2341,11 @@ bool Detector::inferFromDigitOnly(const cv::Mat& frame, const cv::Rect& search_r
         return false;
     }
     std::vector<DigitBox> dbs;
-    if (!findDigitBoxes(frame, search_roi, std::max(18.0, search_roi.width * 0.14),
-                        search_roi.width * 0.85, std::max(10.0, search_roi.height * 0.10),
-                        search_roi.height * 0.88, dbs)) {
+    DigitCrop crop = makeDigitCrop(frame, search_roi);
+    std::vector<DigitCrop*> one{&crop};
+    fillDigitCrops(frame, one);
+    if (!findDigitBoxesIn(crop, std::max(18.0, search_roi.width * 0.14), search_roi.width * 0.85,
+                          std::max(10.0, search_roi.height * 0.10), search_roi.height * 0.88, dbs)) {
         return false;
     }
     float best_conf = -1.f;

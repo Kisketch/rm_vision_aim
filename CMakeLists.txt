@@ -33,6 +33,7 @@ endif()
 message(STATUS "rm_vision_aim: live MVS camera support = ${AUTOAIM_HAS_MVS}")
 
 set(AUTOAIM_CORE_SOURCES
+    src/area_resize.cpp
     src/config.cpp
     src/detector.cpp
     src/pose.cpp
@@ -62,6 +63,8 @@ if (AUTOAIM_HAS_MVS)
 endif()
 target_compile_definitions(autoaim_core PUBLIC AUTOAIM_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(autoaim_core PRIVATE ${AUTOAIM_WARNINGS} ${AUTOAIM_OPT})
+# Bit-exact with OpenCV only if multiply and add are rounded separately (no FMA contraction).
+set_source_files_properties(src/area_resize.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 
 function(autoaim_executable name)
     target_link_libraries(${name} PRIVATE autoaim_core Threads::Threads)

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "autoaim/area_resize.hpp"
 #include "autoaim/config.hpp"
 #include "autoaim/detector.hpp"
 #include "autoaim/pipeline.hpp"
@@ -388,6 +389,45 @@ void testReciprocationPrediction() {
     CHECK(harmonic < 0.5 * straight);
 }
 
+// The digit search shrinks its crop with resizeAreaExact; it must write exactly what
+// cv::resize(INTER_AREA) writes, on noise and on a real frame, for the crop sizes it sees.
+void testAreaResizeMatchesOpenCV() {
+    cv::Mat noise(1080, 1440, CV_8UC3);
+    cv::randu(noise, 0, 256);
+    cv::Mat photo;
+    cv::resize(samplePlate(), photo, cv::Size(1440, 1080));
+    cv::RNG rng(7);
+    long long mismatches = 0, checked = 0;
+    for (const cv::Mat* img : {&noise, &photo}) {
+        for (int t = 0; t < 150; ++t) {
+            const int w = rng.uniform(241, 800), h = rng.uniform(12, 600);
+            const cv::Rect r(rng.uniform(0, img->cols - w), rng.uniform(0, img->rows - h), w, h);
+            const double f = 240.0 / w;
+            cv::Mat ref, got;
+            cv::resize((*img)(r), ref, cv::Size(), f, f, cv::INTER_AREA);
+            if (!autoaim::resizeAreaExact((*img)(r), got, f)) continue;
+            ++checked;
+            if (got.size() != ref.size()) {
+                ++mismatches;
+                continue;
+            }
+            mismatches += cv::countNonZero(cv::Mat(got != ref).reshape(1));
+        }
+    }
+    CHECK(checked > 250);
+    CHECK(mismatches == 0);
+    // Row bands (as the digit search fills crops on several threads) give the same pixels.
+    const cv::Rect r(300, 200, 483, 490);
+    const double f = 240.0 / r.width;
+    cv::Mat ref, banded(autoaim::resizeAreaSize(r.size(), f), CV_8UC3);
+    cv::resize(photo(r), ref, cv::Size(), f, f, cv::INTER_AREA);
+    for (int r0 = 0; r0 < banded.rows; r0 += 37) CHECK(autoaim::resizeAreaExactRows(photo(r), banded, f, r0, r0 + 37));
+    CHECK(cv::countNonZero(cv::Mat(banded != ref).reshape(1)) == 0);
+    cv::Mat out;
+    CHECK(!autoaim::resizeAreaExact(noise(cv::Rect(0, 0, 480, 480)), out, 0.5));  // OpenCV fast path
+    CHECK(!autoaim::resizeAreaExact(noise, out, 1.5));                            // not a shrink
+}
+
 void testPipelineTracksAndUsesRoi() {
     const Scenes sc;
     autoaim::Config cfg = loadConfig();
@@ -523,6 +563,7 @@ void testRealtimeHelpers() {
     CHECK(!autoaim::parseCpuList("3-1", cpus));
     CHECK(!autoaim::parseCpuList("a,b", cpus));
 
+
     // Pin this thread to CPU 0, then restore its original mask.
     cpu_set_t original;
     CHECK(pthread_getaffinity_np(pthread_self(), sizeof(original), &original) == 0);
@@ -557,6 +598,7 @@ int main() {
         {"parallel fallback == sequential", testParallelFallbackMatchesSequential},
         {"classifier thread safety", testClassifierThreadSafety},
         {"ONNX loader rejects unsupported / malformed models", testOnnxLoaderRejectsBadModels},
+        {"exact INTER_AREA resize matches OpenCV", testAreaResizeMatchesOpenCV},
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
         {"tracker coasting stays bounded", testTrackerCoastingIsBounded},
         {"single-bar measurement keeps a flipping 1L fit still", testSingleBarMeasurementIsStable},
