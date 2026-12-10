@@ -9,6 +9,7 @@
 // This file is compiled with -ffp-contract=off: a fused multiply-add rounds once where OpenCV
 // rounds twice, which changes ~1 in 10^5 output values.
 #include "autoaim/area_resize.hpp"
+#include "autoaim/simd.hpp"
 
 #include <opencv2/imgproc.hpp>
 
@@ -17,7 +18,7 @@
 #include <cmath>
 #include <vector>
 
-#if defined(__SSE2__)
+#if AUTOAIM_SSE2
 #include <emmintrin.h>
 #endif
 
@@ -115,7 +116,7 @@ bool resizeAreaExactRows(const cv::Mat& src, cv::Mat& dst, double f, int row0, i
             // Horizontal pass: per output pixel, its taps in table order (OpenCV's order).
             int k = 0;
             for (int d = 0; d < ds.width; ++d) {
-#if defined(__SSE2__)
+#if AUTOAIM_SSE2
                 // Lane 3 is weighted 0 and then overwritten by the next pixel's store.
                 __m128 t = _mm_setzero_ps();
                 for (; k < xn && xt[k].di == cn * d; ++k) {

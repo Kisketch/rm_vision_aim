@@ -1,6 +1,7 @@
 #include "autoaim/detector.hpp"
 
 #include "autoaim/area_resize.hpp"
+#include "autoaim/simd.hpp"
 
 #include <opencv2/imgproc.hpp>
 
@@ -10,10 +11,10 @@
 #include <fstream>
 #include <unordered_map>
 
-#if defined(__SSE2__)
+#if AUTOAIM_SSE2
 #include <emmintrin.h>
 #endif
-#if defined(__SSSE3__)
+#if AUTOAIM_SSSE3
 #include <tmmintrin.h>
 #endif
 
@@ -23,7 +24,7 @@ namespace {
 // Channel-difference test of 16 BGR pixels at once: 0xFF where p[hi] - p[lo] > t, else 0 --
 // exactly the scalar `int(p[hi]) - p[lo] > t` (t >= 0), via a 3-way deinterleave and a
 // saturating subtraction (hi < lo saturates to 0, which is never > t).
-#if defined(__SSSE3__)
+#if AUTOAIM_SSSE3
 struct ChannelDiff16 {
     __m128i hi_m[3], lo_m[3], t;
     ChannelDiff16(int hi, int lo, int thr) : t(_mm_set1_epi8(static_cast<char>(thr))) {
@@ -1172,7 +1173,7 @@ std::vector<Light> Detector::findLights(const cv::Mat& bgr, cv::Mat& mask,
         // touches at least one even row, so empty frames skip threshold + morphology + contours.
         const int n_even = (rows + 1) / 2;
         if (static_cast<int>(even_hit_.size()) < n_even) even_hit_.resize(n_even);
-#if defined(__SSSE3__)
+#if AUTOAIM_SSSE3
         const ChannelDiff16 simd(hi, lo, t);
         // Vectorised, the two scans take ~30 us each on one thread, less than handing them to
         // the OpenCV pool and waking it every frame (measured 82 -> 57 us on 055806); staying on
@@ -1185,7 +1186,7 @@ std::vector<Light> Detector::findLights(const cv::Mat& bgr, cv::Mat& mask,
             for (int k = ks; k < ke; ++k) {
                 const uchar* src = bgr.ptr<uchar>(2 * k);
                 int hit = 0;
-#if defined(__SSSE3__)
+#if AUTOAIM_SSSE3
                 hit = rowHasChannelDiff(src, cols, hi, lo, t);
 #else
                 for (int x = 0; x < cols && !hit; ++x)
@@ -1233,7 +1234,7 @@ std::vector<Light> Detector::findLights(const cv::Mat& bgr, cv::Mat& mask,
                 uchar* dst = mask_buf.ptr<uchar>(y);
                 int first = -1, last = -1;
                 int x = 0;
-#if defined(__SSSE3__)
+#if AUTOAIM_SSSE3
                 for (; x + 16 <= cols; x += 16) {
                     const __m128i m = simd.mask(src + 3 * x);
                     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x), m);
@@ -1605,12 +1606,12 @@ void Detector::refineCorners(const cv::Mat& bgr, Light& light) const {
     };
     thread_local std::vector<BrightPx> bright;
     bright.clear();
-    const int floor_mean = static_cast<int>(std::floor(mean));
     double sw = 0, sx = 0, sy = 0;
     for (int y = 0; y < roi.rows; ++y) {
         const uchar* p = roi.ptr<uchar>(y);
         int x = 0;
-#if defined(__SSE2__)
+#if AUTOAIM_SSE2
+        const int floor_mean = static_cast<int>(std::floor(mean));
         if (floor_mean < 255) {
             const __m128i lim = _mm_set1_epi8(static_cast<char>(floor_mean + 1));
             for (; x + 16 <= roi.cols; x += 16) {
