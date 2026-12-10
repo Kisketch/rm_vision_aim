@@ -244,6 +244,8 @@ def main():
     ap.add_argument("--reuse", action="store_true", help="analyse the CSVs already in --out, do not run")
     args = ap.parse_args()
 
+    if args.baseline and not os.path.isfile(args.baseline):
+        sys.exit(f"baseline not found: {args.baseline}")
     video_dir = os.environ.get("VIDEO_DIR", "data/videos")
     videos = sorted(os.path.join(video_dir, f) for f in os.listdir(video_dir)
                     if f.startswith("rec_") and f.endswith(".avi"))
@@ -281,6 +283,10 @@ def main():
     print(f"negative video false positives: {agg['negative_fp']}   frames>2ms: {agg['slow2ms']}   "
           f"p99.9 {agg['lat_p999']:.2f} ms   predictions matched: {agg['pred_n']}")
 
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump({"videos": per, "aggregate": agg, "config": args.config, "bin": args.bin}, f, indent=1)
+
     if args.baseline:
         base = json.load(open(args.baseline))
         b = base["aggregate"]
@@ -308,9 +314,6 @@ def main():
         else:
             print("  no per-video detection loss or >5% angular-error growth")
 
-    if args.json:
-        with open(args.json, "w") as f:
-            json.dump({"videos": per, "aggregate": agg, "config": args.config, "bin": args.bin}, f, indent=1)
 
 
 if __name__ == "__main__":
