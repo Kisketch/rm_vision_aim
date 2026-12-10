@@ -934,6 +934,21 @@ void NumberClassifier::classify(const cv::Mat& bgr, std::vector<ArmorDetection>&
                 }
             }
         }
+        if (!reason.empty() && upside_down_) {
+            // Plate turned past 90 deg about its normal (turned over by hand, robot on its
+            // side): the bars pair up exactly as for an upright plate, but the warp shows the
+            // digit upside down. Warp it half-turned (corner order rotated by two) and read again.
+            // The corners themselves stay: the half-turn relabelling maps the plate model onto
+            // itself, so PnP still returns the true centre and normal.
+            ArmorDetection cand = a;
+            cand.corners = {a.corners[2], a.corners[3], a.corners[0], a.corners[1]};
+            classifyOne(bgr, cand);
+            if (validateArmor(cand, upside_down_min_conf_).empty()) {
+                cand.corners = a.corners;
+                a = std::move(cand);
+                reason.clear();
+            }
+        }
         if (reason.empty()) {
             kept.push_back(std::move(a));
         } else {
@@ -959,7 +974,9 @@ void NumberClassifier::classify(const cv::Mat& bgr, std::vector<ArmorDetection>&
 Detector::Detector(const DetectorConfig& cfg)
     : cfg_(cfg),
       classifier_(cfg.model_path, cfg.label_path, cfg.classify_threshold, cfg.ignore_classes,
-                  cfg.lowlight_number_enhance, cfg.allow_unclassified_fallback) {}
+                  cfg.lowlight_number_enhance, cfg.allow_unclassified_fallback) {
+    classifier_.setUpsideDown(cfg.upside_down_enable, cfg.upside_down_min_conf);
+}
 
 void Detector::setConfig(const DetectorConfig& cfg) {
     if (cfg.model_path != cfg_.model_path || cfg.label_path != cfg_.label_path) {
@@ -972,6 +989,7 @@ void Detector::setConfig(const DetectorConfig& cfg) {
     classifier_.setIgnoreClasses(cfg.ignore_classes);
     classifier_.setLowlightEnhance(cfg.lowlight_number_enhance);
     classifier_.setAllowFallback(cfg.allow_unclassified_fallback);
+    classifier_.setUpsideDown(cfg.upside_down_enable, cfg.upside_down_min_conf);
     digit_only_streak_ = 0;
 }
 

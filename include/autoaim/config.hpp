@@ -55,6 +55,11 @@ struct DetectorConfig {
     bool refine_corners = true;
     std::string model_path, label_path;
     double classify_threshold = 0.55;
+    // A plate turned past 90 deg about its normal keeps its bar layout (the bar rectangle is
+    // symmetric under a half turn) but its digit reads upside down: a rejected bar pair is read
+    // once more through the half-turned warp and kept when that reading reaches this confidence.
+    bool upside_down_enable = true;
+    double upside_down_min_conf = 0.9;
     std::vector<std::string> ignore_classes = {"negative"};
     bool saturated_core_merge = true;
     double saturated_core_gray = 220.0;

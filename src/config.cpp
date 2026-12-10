@@ -131,6 +131,8 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(d, "model_path", c.detector.model_path);
     get(d, "label_path", c.detector.label_path);
     get(d, "classify_threshold", c.detector.classify_threshold);
+    get(d, "upside_down_enable", c.detector.upside_down_enable);
+    get(d, "upside_down_min_conf", c.detector.upside_down_min_conf);
     getStrings(d, "ignore_classes", c.detector.ignore_classes);
     get(d, "saturated_core_merge", c.detector.saturated_core_merge);
     get(d, "saturated_core_gray", c.detector.saturated_core_gray);
@@ -259,6 +261,9 @@ std::vector<std::string> Config::validate() const {
          "detector.channel_diff_threshold must be in [0, 255)");
     need(detector.classify_threshold >= 0 && detector.classify_threshold <= 1,
          "detector.classify_threshold must be in [0, 1]");
+    need(detector.upside_down_min_conf >= detector.classify_threshold &&
+             detector.upside_down_min_conf <= 1,
+         "detector.upside_down_min_conf must be in [classify_threshold, 1]");
     need(detector.min_light_aspect > 0.f && detector.max_light_tilt_deg > 0.f &&
              detector.max_light_tilt_deg <= 90.f,
          "detector.min_light_aspect must be > 0 and max_light_tilt_deg in (0, 90]");

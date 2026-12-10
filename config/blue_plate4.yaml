@@ -38,6 +38,8 @@ detector:
    reject_contained_lights: 1
    refine_corners: 1
    classify_threshold: 0.55
+   upside_down_enable: 1     # rejected pair: read the half-turned warp too (plate turned past 90 deg)
+   upside_down_min_conf: 0.9
    ignore_classes: [ "negative" ]
    lowlight_number_enhance: 1
    allow_unclassified_fallback: 0

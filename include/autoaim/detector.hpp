@@ -73,6 +73,11 @@ public:
     }
     void setLowlightEnhance(bool en) { lowlight_enhance_ = en; }
     void setAllowFallback(bool en) { allow_fallback_ = en; }
+    // classify(): read a rejected pair once more through the half-turned warp (upside-down plate).
+    void setUpsideDown(bool en, double min_conf) {
+        upside_down_ = en;
+        upside_down_min_conf_ = min_conf;
+    }
     bool ok() const { return mlp_.ok(); }
     // Number of classifyOne() calls since the last reset (per-frame cost driver).
     int callCount() const { return calls_.get(); }
@@ -86,6 +91,8 @@ private:
     std::vector<std::string> ignore_;
     bool lowlight_enhance_ = true;
     bool allow_fallback_ = false;
+    bool upside_down_ = false;
+    double upside_down_min_conf_ = 1.0;
     RelaxedCounter calls_;
 };
 

@@ -119,6 +119,33 @@ void testPositiveImage() {
     }
 }
 
+// A plate turned upside down pairs its bars like an upright one; only the half-turned warp
+// reads its digit. Same distance as upright (the half turn maps the plate model onto itself).
+void testUpsideDownPlate() {
+    cv::Mat flipped;
+    cv::rotate(samplePlate(), flipped, cv::ROTATE_180);
+    autoaim::Config cfg = loadConfig();
+    CHECK(cfg.detector.upside_down_enable);
+    {
+        autoaim::Pipeline pipe(cfg);
+        autoaim::FrameObservations obs;
+        pipe.process(flipped, 0, 0.0, obs);
+        CHECK(obs.armors.size() == 1);
+        if (obs.armors.size() == 1) {
+            CHECK(obs.armors[0].det.number == "4");
+            CHECK(!obs.armors[0].det.single_light && !obs.armors[0].det.digit_only);
+            CHECK(obs.armors[0].det.confidence >= cfg.detector.upside_down_min_conf);
+            CHECK(obs.armors[0].distance > 0.28 && obs.armors[0].distance < 0.31);
+        }
+    }
+    cfg.detector.upside_down_enable = false;
+    autoaim::Detector det(cfg.detector);
+    autoaim::DetectorDebug dbg;
+    const auto armors = det.detect(flipped, &dbg);
+    CHECK(dbg.pairs_before_classify == 1);
+    for (const auto& a : armors) CHECK(a.single_light || a.digit_only);
+}
+
 void testNegativeImage() {
     autoaim::Config cfg = loadConfig();
     autoaim::Detector det(cfg.detector);
@@ -402,6 +429,7 @@ void testRealtimeHelpers() {
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"positive image", testPositiveImage},
+        {"upside-down plate", testUpsideDownPlate},
         {"negative image / bad frames", testNegativeImage},
         {"parallel fallback == sequential", testParallelFallbackMatchesSequential},
         {"classifier thread safety", testClassifierThreadSafety},
