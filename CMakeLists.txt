@@ -81,6 +81,10 @@ target_link_libraries(plate_test PRIVATE opencv_imgcodecs opencv_videoio opencv_
 add_executable(plate_headless src/headless_main.cpp)
 autoaim_executable(plate_headless)
 
+# Offline helper: contact sheet of chosen video frames (attributing missed detections).
+add_executable(frame_sheet tools/video/frame_sheet.cpp)
+target_link_libraries(frame_sheet PRIVATE opencv_core opencv_imgproc opencv_imgcodecs opencv_videoio)
+
 # Live-camera timestamp probe: re-measures camera.transfer_latency_us (docs/TESTING.md, 5.4).
 if (AUTOAIM_HAS_MVS)
     add_executable(camera_ts_probe tools/camera/camera_ts_probe.cpp)
