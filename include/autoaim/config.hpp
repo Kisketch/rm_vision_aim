@@ -117,6 +117,10 @@ struct TrackerConfig {
     int tracking_thres = 2;
     double tracking_thres_time = 0.0;
     double lost_time_thres = 0.4;
+    // While no plate is matched, the centre velocity decays with this correlation time (s);
+    // 0 = keep extrapolating at the last velocity until the track is dropped. 0.1 s is about the
+    // velocity decorrelation time of a hand- or chassis-driven plate (a reversal takes ~0.2 s).
+    double coast_tau = 0.1;
     int lost_grace_frames = 4;
     double lost_grace_time = 0.0;
     double q_xyz = 0.25;

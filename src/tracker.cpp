@@ -503,7 +503,8 @@ void RobotTracker::update(const FrameObservations& frame) {
         return;
     }
 
-    match_dt_scale_ = std::clamp((frame.stamp - stamp_) / 0.04, 1.0, 3.0);
+    const double frame_dt = frame.stamp - stamp_;
+    match_dt_scale_ = std::clamp(frame_dt / 0.04, 1.0, 3.0);
     predictTo(frame.stamp);
 
     // Associate every same-id observation with one of the N predicted armors.
@@ -582,6 +583,19 @@ void RobotTracker::update(const FrameObservations& frame) {
 
     }
     const bool matched = matched_count > 0;
+    if (!matched && cfg_.coast_tau > 0.0) {
+        // Coasting (no measurement this frame): the last velocity is evidence about the past,
+        // not a promise about the future. Let the centre's velocity (and acceleration) relax
+        // towards zero with correlation time coast_tau, so a target that vanished mid-motion is
+        // extrapolated by at most ~v * coast_tau instead of v * (time lost). The spin rate W is
+        // kept: a spinning robot keeps spinning while its plates are hidden.
+        const double a = std::exp(-frame_dt / cfg_.coast_tau);
+        x_[VXC] *= a;
+        x_[VYC] *= a;
+        x_[VZC] *= a;
+        x_[AXC] *= a;
+        x_[AY] *= a;
+    }
     if (matched) {
         last_match_stamp_ = frame.stamp;
         // Deadzoned asymmetric NIS EMA: steady-state noise stays at q_scale=1.0,

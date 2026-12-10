@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include "autoaim/pipeline.hpp"
 #include "autoaim/pose.hpp"
 #include "autoaim/realtime.hpp"
+#include "autoaim/tracker.hpp"
 
 #include <pthread.h>
 #include <sched.h>
@@ -265,6 +267,43 @@ void testOnnxLoaderRejectsBadModels() {
     CHECK(!loadBytes(std::string("\x3a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", 11)));
 }
 
+// A plate moving at 1 m/s disappears for 0.3 s. While coasting, the lead prediction must stay
+// near where the plate vanished instead of running on at the last velocity (with coast_tau = 0
+// it runs ~0.45 m away).
+double coastingDrift(double coast_tau) {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.coast_tau = coast_tau;
+    const autoaim::CameraModel cam(cfg.camera);
+    autoaim::RobotTracker trk(cfg.tracker, cam);
+    const double dt = 1.0 / 47.5;
+    double y_last = 0.0, t = 0.0;
+    int frame = 0;
+    for (; frame < 60; ++frame) {
+        t = frame * dt;
+        autoaim::ArmorObservation o;
+        o.det.number = "4";
+        o.det.left.length = o.det.right.length = 40.f;
+        y_last = -0.5 + 1.0 * t;
+        o.position = cv::Vec3d(2.0, y_last, 0.0);
+        o.distance = cv::norm(o.position);
+        o.yaw = std::atan2(o.position[1], o.position[0]);
+        trk.update({frame, t, {o}});
+    }
+    for (int k = 0; k < 15; ++k, ++frame) trk.update({frame, frame * dt, {}});
+    if (!trk.active()) return -1.0;
+    const auto xp = trk.predict(trk.stamp() + 0.15);
+    return trk.armorPosition(xp, 0)[1] - y_last;
+}
+
+void testTrackerCoastingIsBounded() {
+    const double free_run = coastingDrift(0.0);
+    const double coasted = coastingDrift(0.1);
+    std::cout << "  lead point drift after 0.3 s without measurements: coast_tau 0 -> " << free_run
+              << " m, coast_tau 0.1 -> " << coasted << " m\n";
+    CHECK(free_run > 0.35);
+    CHECK(coasted > 0.0 && coasted < 0.2);
+}
+
 void testPipelineTracksAndUsesRoi() {
     const Scenes sc;
     autoaim::Config cfg = loadConfig();
@@ -435,6 +474,7 @@ int main() {
         {"classifier thread safety", testClassifierThreadSafety},
         {"ONNX loader rejects unsupported / malformed models", testOnnxLoaderRejectsBadModels},
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
+        {"tracker coasting stays bounded", testTrackerCoastingIsBounded},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
         {"pose solver recovers yaw and roll", testPoseRecoversRoll},

@@ -184,6 +184,7 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(t, "tracking_thres", c.tracker.tracking_thres);
     get(t, "tracking_thres_time", c.tracker.tracking_thres_time);
     get(t, "lost_time_thres", c.tracker.lost_time_thres);
+    get(t, "coast_tau", c.tracker.coast_tau);
     get(t, "lost_grace_frames", c.tracker.lost_grace_frames);
     get(t, "lost_grace_time", c.tracker.lost_grace_time);
     get(t, "q_xyz", c.tracker.q_xyz);
@@ -309,6 +310,7 @@ std::vector<std::string> Config::validate() const {
          "tracker.init_radius must lie in [min_radius, max_radius]");
     need(tracker.tracking_thres >= 1, "tracker.tracking_thres must be >= 1");
     need(tracker.lost_time_thres > 0, "tracker.lost_time_thres must be > 0");
+    need(tracker.coast_tau >= 0.0 && tracker.coast_tau <= 2.0, "tracker.coast_tau must be in [0, 2] s");
     need(tracker.singer_tau >= 0 && tracker.acc_tau >= 0, "tracker.singer_tau and acc_tau must be >= 0");
     need(tracker.nis_ema_alpha >= 0 && tracker.nis_ema_alpha <= 1 &&
              tracker.nis_rise_alpha >= 0 && tracker.nis_rise_alpha <= 1,
