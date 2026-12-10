@@ -93,6 +93,7 @@ tracker:
    lost_time_thres: 0.4
    coast_tau: 0.1           # unmatched frames: centre velocity decays with this time constant (s), 0 = off
    single_bar_measurement: 1  # 1L: measure the bar that was seen, not the centre inferred from a width guess
+   yaw_rate_tau: 0.5         # single-plate mode: the plate's rate of turn decays (s); ignored for armors_num 4
    lost_grace_frames: 4
    tracking_geom_rescue: 1
    q_xyz: 0.25

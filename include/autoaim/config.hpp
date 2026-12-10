@@ -124,6 +124,11 @@ struct TrackerConfig {
     // Single-bar (1L) detections update the tracker with the position of the bar that was seen
     // instead of the plate centre inferred from a width hypothesis.
     bool single_bar_measurement = true;
+    // Single-plate mode only (armors_num: 1): correlation time (s) of the plate's rate of turn W,
+    // 0 = W persists. A hand- or chassis-turned plate stops turning; without the decay W from a
+    // fast turn carried on and yaw overshot by ~12 deg on 042156. Ignored for armors_num > 1,
+    // where W is the spin of the whole robot and must persist.
+    double yaw_rate_tau = 0.5;
     int lost_grace_frames = 4;
     double lost_grace_time = 0.0;
     double q_xyz = 0.25;

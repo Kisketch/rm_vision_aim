@@ -232,7 +232,13 @@ RobotTracker::Vec RobotTracker::predict(double t) const {
         x[AXC] *= f_aa;
         x[AY] *= f_aa;
     }
-    x[YAW] += x[W] * dt;
+    if (cfg_.armors_num == 1 && cfg_.yaw_rate_tau > 0.0) {
+        const double a = std::exp(-dt / cfg_.yaw_rate_tau);
+        x[YAW] += x[W] * cfg_.yaw_rate_tau * (1.0 - a);
+        x[W] *= a;
+    } else {
+        x[YAW] += x[W] * dt;
+    }
     return x;
 }
 
@@ -299,7 +305,16 @@ void RobotTracker::transition(double dt, Mat& F, Mat& Q) const {
     } else {
         F(XC, VXC) = F(YC, VYC) = F(ZC, VZC) = dt;
     }
-    F(YAW, W) = dt;
+    if (cfg_.armors_num == 1 && cfg_.yaw_rate_tau > 0.0) {
+        // The single plate's rate of turn is mean-reverting (a hand or chassis turning it), not a
+        // spin that persists: W relaxes with yaw_rate_tau so yaw stops where the plate stops.
+        // The whole-robot model (armors_num > 1) keeps W: a spinning robot keeps spinning.
+        const double a = std::exp(-dt / cfg_.yaw_rate_tau);
+        F(W, W) = a;
+        F(YAW, W) = cfg_.yaw_rate_tau * (1.0 - a);
+    } else {
+        F(YAW, W) = dt;
+    }
     if (cfg_.ca_model > 0) {
         double f_xa = 0.0, f_va = 0.0, f_aa = 1.0;
         singerFactors(dt, cfg_.acc_tau, f_xa, f_va, f_aa);
