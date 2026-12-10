@@ -273,6 +273,7 @@ bool evalDigitQuad(const cv::Mat& img, NumberClassifier& classifier, const cv::R
         ad.type = ArmorType::SMALL;
         ad.color = enemy_color;
         ad.single_light = (!lc_in != !rc_in);
+        if (ad.single_light) ad.real_bar = lc_in ? +1 : -1;
         ad.digit_only = (!lc_in && !rc_in);
         ad.corners = {{{lc.x, lc.y + hh}, {lc.x, lc.y - hh}, {rc.x, rc.y - hh}, {rc.x, rc.y + hh}}};
         ad.center = 0.5f * (lc + rc);
@@ -1750,6 +1751,7 @@ bool Detector::inferFromSingleLight(const cv::Mat& frame, const std::vector<Ligh
                 cand.type = ArmorType::SMALL;
                 cand.color = bar.color;
                 cand.single_light = true;
+                cand.real_bar = (side < 0) ? -1 : +1;  // the far bar is synthesised on `side`
                 cand.left = bar;
                 cand.right = bar;
                 if (side < 0) {

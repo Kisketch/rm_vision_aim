@@ -432,9 +432,21 @@ bool RobotTracker::updateWith(const ArmorObservation& obs, int k, double& nis_po
     }
     H(3, YAW) = 1;
 
-    const cv::Vec3d pa = armorPosition(x_, k);
-    cv::Vec4d y(obs.position[0] - pa[0], obs.position[1] - pa[1], obs.position[2] - pa[2],
-                wrapAngle(obs.yaw - phi));
+    cv::Vec3d pa = armorPosition(x_, k);
+    cv::Vec3d z = obs.position;
+    if (cfg_.single_bar_measurement && obs.det.single_light && obs.det.real_bar != 0) {
+        // One bar seen: the plate centre is that bar plus half a plate width along the plate,
+        // where the width is a hypothesis that can flip between frames. Measure the bar itself:
+        // z = bar centre (from the fitted pose), h(x) = centre + s * hw * u(phi), with
+        // u(phi) = (-sin phi, cos phi, 0) the plate's horizontal axis (+hw = the left bar).
+        const double hw = 0.5 * geometryOf(obs.det.type).light_width;
+        const double s = static_cast<double>(obs.det.real_bar);
+        z += s * hw * cv::Vec3d(-std::sin(obs.yaw), std::cos(obs.yaw), 0.0);
+        pa += s * hw * cv::Vec3d(-std::sin(phi), std::cos(phi), 0.0);
+        H(0, YAW) += -s * hw * std::cos(phi);
+        H(1, YAW) += -s * hw * std::sin(phi);
+    }
+    cv::Vec4d y(z[0] - pa[0], z[1] - pa[1], z[2] - pa[2], wrapAngle(obs.yaw - phi));
     const cv::Matx<double, 4, 4> R = measurementNoise(obs);
     const cv::Matx<double, 4, 4> S = H * P_ * H.t() + R;
     bool s_ok = false;

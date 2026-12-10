@@ -121,6 +121,9 @@ struct TrackerConfig {
     // 0 = keep extrapolating at the last velocity until the track is dropped. 0.1 s is about the
     // velocity decorrelation time of a hand- or chassis-driven plate (a reversal takes ~0.2 s).
     double coast_tau = 0.1;
+    // Single-bar (1L) detections update the tracker with the position of the bar that was seen
+    // instead of the plate centre inferred from a width hypothesis.
+    bool single_bar_measurement = true;
     int lost_grace_frames = 4;
     double lost_grace_time = 0.0;
     double q_xyz = 0.25;

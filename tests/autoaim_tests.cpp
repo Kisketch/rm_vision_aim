@@ -304,6 +304,53 @@ void testTrackerCoastingIsBounded() {
     CHECK(coasted > 0.0 && coasted < 0.2);
 }
 
+// A still plate seen through one bar. The inferred half flips between two width hypotheses
+// every frame (as the 1L search does when the digit reads equally well at both). The plate model
+// has a fixed physical width, so a different image width becomes a different yaw: the seen bar
+// stays put while the reported centre swings around it (measured on 125250 frames 404-410:
+// centre y flips by 7 mm, the seen bar by < 1.5 mm). Measuring the seen bar keeps the lead
+// point still.
+double singleBarLeadJitter(bool single_bar_measurement) {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.single_bar_measurement = single_bar_measurement;
+    const autoaim::CameraModel cam(cfg.camera);
+    autoaim::RobotTracker trk(cfg.tracker, cam);
+    const double dt = 1.0 / 47.5, hw = 0.5 * autoaim::kSmallArmor.light_width;
+    const cv::Vec3d bar(0.75, 0.02, -0.04);  // the left bar, which is the one seen
+    std::vector<double> lead_y;
+    for (int f = 0; f < 120; ++f) {
+        const double yaw = 0.75 + ((f % 2) ? 0.08 : -0.08);
+        autoaim::ArmorObservation o;
+        o.det.number = "4";
+        o.det.single_light = true;
+        o.det.real_bar = +1;
+        o.det.left.length = 40.f;
+        o.det.right.length = 36.f;
+        o.position = bar - hw * cv::Vec3d(-std::sin(yaw), std::cos(yaw), 0.0);
+        o.distance = cv::norm(o.position);
+        o.yaw = yaw;
+        trk.update({f, f * dt, {o}});
+        if (f >= 60 && trk.active()) {
+            const auto xp = trk.predict(trk.stamp() + 0.15);
+            lead_y.push_back(trk.armorPosition(xp, 0)[1]);
+        }
+    }
+    if (lead_y.size() < 30) return 1e9;
+    double m = 0.0, v = 0.0;
+    for (double y : lead_y) m += y;
+    m /= lead_y.size();
+    for (double y : lead_y) v += (y - m) * (y - m);
+    return std::sqrt(v / lead_y.size());
+}
+
+void testSingleBarMeasurementIsStable() {
+    const double centre = singleBarLeadJitter(false);
+    const double bar = singleBarLeadJitter(true);
+    std::cout << "  lead point jitter on a still 1L plate: centre measurement " << 1e3 * centre
+              << " mm, bar measurement " << 1e3 * bar << " mm\n";
+    CHECK(bar < 0.5 * centre);
+}
+
 void testPipelineTracksAndUsesRoi() {
     const Scenes sc;
     autoaim::Config cfg = loadConfig();
@@ -475,6 +522,7 @@ int main() {
         {"ONNX loader rejects unsupported / malformed models", testOnnxLoaderRejectsBadModels},
         {"pipeline tracks and uses ROI", testPipelineTracksAndUsesRoi},
         {"tracker coasting stays bounded", testTrackerCoastingIsBounded},
+        {"single-bar measurement keeps a flipping 1L fit still", testSingleBarMeasurementIsStable},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
         {"pose solver recovers yaw and roll", testPoseRecoversRoll},

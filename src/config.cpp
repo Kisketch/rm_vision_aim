@@ -185,6 +185,7 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(t, "tracking_thres_time", c.tracker.tracking_thres_time);
     get(t, "lost_time_thres", c.tracker.lost_time_thres);
     get(t, "coast_tau", c.tracker.coast_tau);
+    get(t, "single_bar_measurement", c.tracker.single_bar_measurement);
     get(t, "lost_grace_frames", c.tracker.lost_grace_frames);
     get(t, "lost_grace_time", c.tracker.lost_grace_time);
     get(t, "q_xyz", c.tracker.q_xyz);
