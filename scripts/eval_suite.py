@@ -2,7 +2,8 @@
 """One-command accuracy / precision / latency evaluation over every recorded video.
 
   scripts/eval_suite.py [--bin build/plate_test] [--config config/blue_plate4.yaml]
-                        [--out DIR] [--jobs N] [--serial] [--baseline BASE.json] [--json OUT.json]
+                        [--out DIR] [--jobs N] [--serial] [--repeat N] [--reuse]
+                        [--baseline BASE.json] [--json OUT.json]
 
 Runs plate_test --dump on every rec_*.avi in $VIDEO_DIR (default data/videos), in parallel
 (--jobs, default = CPU count) or one at a time (--serial: use this for latency numbers), then
@@ -20,6 +21,10 @@ prints one row per video and a frame-weighted aggregate:
 With --baseline, every aggregate is printed next to the baseline's value. --json writes the full
 result (per video + aggregate) for later comparison. Detection outputs are deterministic, so
 accuracy numbers from parallel runs are exact; latency from parallel runs is not.
+
+--repeat N with N > 1 runs N serial rounds, writes the original dumps to --out/round_1,
+--out/round_2, etc., and summarises the median algo_ms for each frame across rounds.
+Use --reuse with the same --repeat N to reanalyse those dumps. Accuracy uses the first round.
 """
 import argparse
 import csv
@@ -45,7 +50,6 @@ def run_one(bin_path, config, video, out_dir):
                            stdout=log, stderr=subprocess.STDOUT)
     if r.returncode != 0:
         raise RuntimeError(f"{name}: plate_test exited with {r.returncode}")
-    return name, csv_path
 
 
 def fnum(s):
@@ -57,6 +61,7 @@ def load(path):
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
             d = {
+                "frame": r.get("frame"),
                 "stamp": float(r["stamp"]),
                 "det": int(r["armors"]) > 0,
                 "mode": r["mode"],
@@ -71,6 +76,26 @@ def load(path):
                 d["reproj"] = float(r["reproj"])
             d["pred"] = (float(r["pred_x"]), float(r["pred_y"]), float(r["pred_z"])) if r["pred_x"] else None
             rows.append(d)
+    return rows
+
+
+def load_repeats(paths):
+    rows = load(paths[0])
+    if len(paths) == 1:
+        return rows
+
+    # The tail depends on which frames are slow, so align frames before taking medians.
+    timings = [[r["algo"]] for r in rows]
+    for path in paths[1:]:
+        samples = load(path)
+        if len(samples) != len(rows):
+            raise RuntimeError(f"{path}: expected {len(rows)} frames, got {len(samples)}")
+        for row, sample, times in zip(rows, samples, timings):
+            if (row["frame"], row["stamp"]) != (sample["frame"], sample["stamp"]):
+                raise RuntimeError(f"{path}: frame or timestamp differs from {paths[0]} at frame {row['frame']}")
+            times.append(sample["algo"])
+    for row, times in zip(rows, timings):
+        row["algo"] = st.median(times)
     return rows
 
 
@@ -239,11 +264,14 @@ def main():
     ap.add_argument("--out", default=None, help="dump directory (default: a temp dir under outputs/)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--serial", action="store_true", help="one video at a time (for latency numbers)")
+    ap.add_argument("--repeat", type=int, default=1, help="serial rounds for per-frame median latency (default: 1)")
     ap.add_argument("--baseline", help="JSON written by an earlier --json run")
     ap.add_argument("--json", help="write the full result here")
     ap.add_argument("--reuse", action="store_true", help="analyse the CSVs already in --out, do not run")
     args = ap.parse_args()
 
+    if args.repeat < 1:
+        ap.error("--repeat must be at least 1")
     if args.baseline and not os.path.isfile(args.baseline):
         sys.exit(f"baseline not found: {args.baseline}")
     video_dir = os.environ.get("VIDEO_DIR", "data/videos")
@@ -252,22 +280,23 @@ def main():
     if not videos:
         sys.exit(f"no rec_*.avi in {video_dir} (set VIDEO_DIR or run scripts/download_dataset.sh --videos)")
     out = args.out or os.path.join("outputs", "eval_run")
-    os.makedirs(out, exist_ok=True)
-
-    if args.reuse:
-        names = [os.path.splitext(os.path.basename(v))[0] for v in videos]
-        results = [(n, os.path.join(out, n + ".csv")) for n in names]
-    else:
-        jobs = 1 if args.serial else max(1, args.jobs)
+    round_dirs = [out] if args.repeat == 1 else [
+        os.path.join(out, f"round_{n}") for n in range(1, args.repeat + 1)
+    ]
+    if not args.reuse:
+        jobs = 1 if args.serial or args.repeat > 1 else max(1, args.jobs)
         # Longest videos first so the parallel run finishes as early as possible.
         order = sorted(videos, key=lambda v: -os.path.getsize(v))
         with ThreadPoolExecutor(max_workers=jobs) as ex:
-            results = list(ex.map(lambda v: run_one(args.bin, args.config, v, out), order))
-        results.sort()
+            for round_dir in round_dirs:
+                os.makedirs(round_dir, exist_ok=True)
+                list(ex.map(lambda v: run_one(args.bin, args.config, v, round_dir), order))
 
     per, analyses, neg = {}, [], None
-    for name, path in results:
-        a = analyse(load(path))
+    for video in videos:
+        name = os.path.splitext(os.path.basename(video))[0]
+        paths = [os.path.join(round_dir, name + ".csv") for round_dir in round_dirs]
+        a = analyse(load_repeats(paths))
         per[name] = summarise(a)
         if NEGATIVE not in name:
             analyses.append(a)
@@ -284,8 +313,11 @@ def main():
           f"p99.9 {agg['lat_p999']:.2f} ms   predictions matched: {agg['pred_n']}")
 
     if args.json:
+        result = {"videos": per, "aggregate": agg, "config": args.config, "bin": args.bin}
+        if args.repeat > 1:
+            result["repeat"] = args.repeat
         with open(args.json, "w") as f:
-            json.dump({"videos": per, "aggregate": agg, "config": args.config, "bin": args.bin}, f, indent=1)
+            json.dump(result, f, indent=1)
 
     if args.baseline:
         base = json.load(open(args.baseline))
