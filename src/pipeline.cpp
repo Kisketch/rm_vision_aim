@@ -64,7 +64,8 @@ void Pipeline::rescueRejected(const DetectorDebug& dbg, std::optional<double> pr
         ArmorDetection cand = r.det;
         cand.number = tracker_.label();
         cand.type = tracker_.armor_type;
-        cand.confidence = std::max(r.confidence, 0.50f);
+        // The number is the tracker's own, not a classification: 0.5 casts no label vote.
+        cand.confidence = 0.50f;
         ArmorObservation cand_obs;
         if (pose_.solve(cand, cand_obs, prior_yaw, bar_bloom_scale_)) {
             const double dp = cv::norm(cand_obs.position - pred_pos);

@@ -215,6 +215,12 @@ Config Config::load(const std::string& path, std::vector<std::string>* unknown_k
     get(t, "ca_model", c.tracker.ca_model);
     get(t, "carry_velocity", c.tracker.carry_velocity);
     get(t, "tracking_geom_rescue", c.tracker.tracking_geom_rescue);
+    get(t, "label_vote", c.tracker.label_vote);
+    get(t, "label_vote_gate", c.tracker.label_vote_gate);
+    get(t, "label_vote_half_life", c.tracker.label_vote_half_life);
+    get(t, "label_vote_cap", c.tracker.label_vote_cap);
+    get(t, "label_switch_margin", c.tracker.label_switch_margin);
+    get(t, "label_memory_time", c.tracker.label_memory_time);
     get(t, "q_z_ratio", c.tracker.q_z_ratio);
     get(t, "manoeuvre_damp_gain", c.tracker.manoeuvre_damp_gain);
     get(t, "manoeuvre_accel_deadzone", c.tracker.manoeuvre_accel_deadzone);
@@ -315,6 +321,15 @@ std::vector<std::string> Config::validate() const {
     need(tracker.tracking_thres >= 1, "tracker.tracking_thres must be >= 1");
     need(tracker.lost_time_thres > 0, "tracker.lost_time_thres must be > 0");
     need(tracker.coast_tau >= 0.0 && tracker.coast_tau <= 2.0, "tracker.coast_tau must be in [0, 2] s");
+    need(tracker.label_vote_gate > 0.0 && tracker.label_vote_gate <= tracker.max_match_distance,
+         "tracker.label_vote_gate must be in (0, max_match_distance] m");
+    need(tracker.label_vote_half_life > 0.0 && tracker.label_vote_half_life <= 60.0,
+         "tracker.label_vote_half_life must be in (0, 60] s");
+    need(tracker.label_vote_cap > 0.0, "tracker.label_vote_cap must be > 0 s");
+    need(tracker.label_switch_margin >= 0.0 && tracker.label_switch_margin < tracker.label_vote_cap,
+         "tracker.label_switch_margin must be in [0, label_vote_cap) s");
+    need(tracker.label_memory_time >= 0.0 && tracker.label_memory_time <= 10.0,
+         "tracker.label_memory_time must be in [0, 10] s");
     need(tracker.yaw_rate_tau >= 0.0 && tracker.yaw_rate_tau <= 10.0, "tracker.yaw_rate_tau must be in [0, 10] s");
     need(tracker.reciprocation_min_amp > 0.0 && tracker.reciprocation_min_amp <= 1.0,
          "tracker.reciprocation_min_amp must be in (0, 1] m");

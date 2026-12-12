@@ -256,6 +256,61 @@ RobotTracker::Vec RobotTracker::predict(double t) const {
     return x;
 }
 
+namespace {
+// Evidence of one reading for its number: the classifier's log-odds, scaled so a read at
+// confidence >= 0.999 counts 1 and one at 0.5 (a coin flip, or a number the tracker assigned
+// itself) counts 0. Misreads are mostly unsure (median 0.94 against >= 0.997 for 9 in 10
+// correct reads), so a run of them weighs about half as much as the same run of clean reads.
+double readWeight(float confidence) {
+    const double c = std::clamp(static_cast<double>(confidence), 0.5, 0.999);
+    return std::log(c / (1.0 - c)) / std::log(0.999 / 0.001);
+}
+}  // namespace
+
+// Label votes are seconds of reads: each matched reading adds the frame period it covers,
+// weighted by readWeight().
+void RobotTracker::fadeVotes(double stamp) {
+    const double fade = std::pow(0.5, std::max(0.0, stamp - vote_stamp_) / cfg_.label_vote_half_life);
+    vote_stamp_ = std::max(vote_stamp_, stamp);
+    for (LabelVote& v : votes_) v.weight *= fade;
+    votes_.erase(std::remove_if(votes_.begin(), votes_.end(), [](const LabelVote& v) { return v.weight < 1e-4; }),
+                 votes_.end());
+}
+
+void RobotTracker::addVote(const ArmorDetection& det, double seconds) {
+    if (!(seconds > 0.0)) return;
+    const std::string id = deviceId(det);
+    auto it = std::find_if(votes_.begin(), votes_.end(), [&id](const LabelVote& v) { return v.id == id; });
+    if (it == votes_.end()) {
+        votes_.push_back(LabelVote{id, det.number, det.type, 0.0});
+        it = votes_.end() - 1;
+    }
+    it->weight = std::min(it->weight + seconds, cfg_.label_vote_cap);
+}
+
+// The track changes number only when another one leads the current one by label_switch_margin:
+// a single misread changes nothing, and a track that started on a misread is corrected after a
+// few clean reads (or at once when it inherited the votes of the track it continues).
+void RobotTracker::electLabel() {
+    const auto best = std::max_element(votes_.begin(), votes_.end(),
+                                       [](const LabelVote& a, const LabelVote& b) { return a.weight < b.weight; });
+    if (best == votes_.end() || best->id == id_) return;
+    const auto cur = std::find_if(votes_.begin(), votes_.end(), [this](const LabelVote& v) { return v.id == id_; });
+    const double cur_w = cur == votes_.end() ? 0.0 : cur->weight;
+    if (best->weight > cur_w + cfg_.label_switch_margin) {
+        id_ = best->id;
+        label_ = best->number;
+        armor_type = best->type;
+    }
+}
+
+void RobotTracker::voteLabels(const std::vector<const ArmorDetection*>& matched, double stamp, double frame_dt) {
+    fadeVotes(stamp);
+    const double seconds = std::clamp(frame_dt, 0.002, 0.05);
+    for (const ArmorDetection* det : matched) addVote(*det, seconds * readWeight(det->confidence));
+    electLabel();
+}
+
 // Called after every matched update: a reversal is a change of the confident sign of an axis's
 // filtered velocity (|v| > 5 cm/s hysteresis, so a still target does not register any).
 void RobotTracker::recordReversals(double stamp) {
@@ -337,6 +392,22 @@ void RobotTracker::init(const ArmorObservation& obs, double stamp) {
     id_ = deviceId(obs.det);
     label_ = obs.det.number;
     armor_type = obs.det.type;
+    color_ = obs.det.color;
+    last_obs_pos_ = obs.position;
+    votes_.clear();
+    vote_stamp_ = stamp;
+    if (cfg_.label_vote) {
+        // Re-acquired where the last track was lost: same robot, so carry its votes over.
+        if (!lost_votes_.empty() && obs.det.color == lost_color_ && stamp >= lost_stamp_ &&
+            stamp - lost_stamp_ <= cfg_.label_memory_time &&
+            cv::norm(obs.position - lost_pos_) <= cfg_.max_match_distance) {
+            votes_ = lost_votes_;
+            vote_stamp_ = lost_vote_stamp_;
+            fadeVotes(stamp);
+        }
+        addVote(obs.det, 0.02 * readWeight(obs.det.confidence));  // one frame at ~50 fps
+        electLabel();
+    }
     state_ = TrackState::DETECTING;
     detect_count_ = 0;
     detect_since_ = stamp;
@@ -594,7 +665,10 @@ void RobotTracker::update(const FrameObservations& frame) {
     match_dt_scale_ = std::clamp(frame_dt / 0.04, 1.0, 3.0);
     predictTo(frame.stamp);
 
-    // Associate every same-id observation with one of the N predicted armors.
+    // Associate every same-id observation with one of the N predicted armors. With label_vote, a
+    // same-colour plate that read another number is also a candidate, inside a tighter gate and
+    // ranked after every same-number pair: one robot carries one number, so a plate exactly where
+    // the target is predicted is the target with a misread digit.
     struct Pair {
         int obs, k;
         double score;
@@ -605,9 +679,11 @@ void RobotTracker::update(const FrameObservations& frame) {
     bool target_seen = false;
     for (int i = 0; i < static_cast<int>(frame.armors.size()); ++i) {
         const auto& o = frame.armors[i];
-        if (deviceId(o.det) != id_) continue;
-        target_seen = true;
-        const double distance_gate = match_dt_scale_ * cfg_.max_match_distance * std::max(1.0, o.distance / 3.0);
+        const bool same_id = deviceId(o.det) == id_;
+        if (!same_id && !(cfg_.label_vote && o.det.color == color_)) continue;
+        if (same_id) target_seen = true;
+        double distance_gate = match_dt_scale_ * cfg_.max_match_distance * std::max(1.0, o.distance / 3.0);
+        if (!same_id) distance_gate = std::min(distance_gate, cfg_.label_vote_gate);
         const double yaw_gate = (o.det.single_light || o.det.digit_only || cfg_.armors_num == 1)
                                     ? kPi
                                     : (match_dt_scale_ * cfg_.max_match_yaw_diff);
@@ -632,7 +708,8 @@ void RobotTracker::update(const FrameObservations& frame) {
             const cv::Matx33d Si = S.inv(cv::DECOMP_CHOLESKY, &s_ok);
             if (!s_ok) continue;
             const double d2 = (dp.t() * Si * dp)(0);
-            const double score = d2 + 4.0 * dyaw * dyaw;
+            if (!same_id && !(d2 <= 9.0)) continue;
+            const double score = d2 + 4.0 * dyaw * dyaw + (same_id ? 0.0 : 1e3);
             if (!std::isfinite(score)) continue;
 
             pairs.push_back({i, k, score, d2, distance});
@@ -643,6 +720,7 @@ void RobotTracker::update(const FrameObservations& frame) {
     std::vector<bool> used_obs(frame.armors.size(), false), used_k(cfg_.armors_num, false);
     double nis_sum = 0;
     double nis_yaw_sum = 0;
+    std::vector<const ArmorDetection*> voters;
     for (const auto& p : pairs) {
         if (used_obs[p.obs] || used_k[p.k]) continue;
         if (p.d2 > 40.0 && p.dist > 0.5 * cfg_.max_match_distance) continue;  // gate
@@ -667,9 +745,12 @@ void RobotTracker::update(const FrameObservations& frame) {
         nis_sum += nis_pos;
         nis_yaw_sum += last_nis_yaw;  // written by updateWith for this match
         ++matched_count;
+        voters.push_back(&frame.armors[p.obs].det);
+        last_obs_pos_ = frame.armors[p.obs].position;
 
     }
     const bool matched = matched_count > 0;
+    if (matched && cfg_.label_vote) voteLabels(voters, frame.stamp, frame_dt);
     if (!matched && cfg_.coast_tau > 0.0) {
         // Coasting (no measurement this frame): the last velocity is evidence about the past,
         // not a promise about the future. Let the centre's velocity (and acceleration) relax
@@ -793,6 +874,28 @@ void RobotTracker::update(const FrameObservations& frame) {
         unmatched_with_target_ = 0;
     }
     if (state_ == TrackState::LOST) {
+        // Remember the lost track's votes, unless a still-valid memory holds more evidence: a
+        // one-frame track on a stray detection elsewhere must not erase the target's number.
+        if (cfg_.label_vote) {
+            auto total = [](const std::vector<LabelVote>& votes) {
+                double s = 0.0;
+                for (const LabelVote& v : votes) s += v.weight;
+                return s;
+            };
+            const bool memory_valid =
+                !lost_votes_.empty() && last_match_stamp_ - lost_stamp_ <= cfg_.label_memory_time;
+            const double memory_w =
+                memory_valid ? total(lost_votes_) * std::pow(0.5, std::max(0.0, vote_stamp_ - lost_vote_stamp_) /
+                                                                      cfg_.label_vote_half_life)
+                             : 0.0;
+            if (total(votes_) >= memory_w) {
+                lost_votes_ = votes_;
+                lost_vote_stamp_ = vote_stamp_;
+                lost_stamp_ = last_match_stamp_;
+                lost_pos_ = last_obs_pos_;
+                lost_color_ = color_;
+            }
+        }
         const int idx = chooseInitialTarget(frame.armors);
         if (idx >= 0) {
             init(frame.armors[idx], frame.stamp);

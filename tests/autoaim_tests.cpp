@@ -2,6 +2,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/videoio.hpp>
 
 #include <array>
 #include <atomic>
@@ -21,6 +22,7 @@
 #include "autoaim/pipeline.hpp"
 #include "autoaim/pose.hpp"
 #include "autoaim/realtime.hpp"
+#include "autoaim/recording.hpp"
 #include "autoaim/tracker.hpp"
 
 #include <pthread.h>
@@ -395,6 +397,267 @@ void testReciprocationPrediction() {
     CHECK(harmonic < 0.5 * straight);
 }
 
+// Label vote. One still blue plate 1.5 m ahead; `reads` says what the classifier read on each
+// frame ("" = nothing detected), with the confidence it gives misreads in the recordings.
+struct LabelRun {
+    std::vector<std::string> labels;  // tracker label after each frame ("" when not active)
+    std::vector<int> matched;         // matched_count after each frame
+};
+
+LabelRun runLabels(autoaim::RobotTracker& trk, const std::vector<std::string>& reads, int& f,
+                   const std::vector<cv::Vec3d>& extra = {}, const std::string& extra_number = "3") {
+    const double dt = 1.0 / 47.5;
+    LabelRun out;
+    for (const auto& r : reads) {
+        std::vector<autoaim::ArmorObservation> obs;
+        if (!r.empty()) {
+            autoaim::ArmorObservation o;
+            o.det.number = r;
+            o.det.confidence = r == "4" ? 1.0f : 0.93f;
+            o.det.left.length = o.det.right.length = 30.f;
+            o.position = cv::Vec3d(1.5, 0.0, 0.0);
+            o.distance = 1.5;
+            obs.push_back(o);
+        }
+        for (const auto& p : extra) {
+            autoaim::ArmorObservation o;
+            o.det.number = extra_number;
+            o.det.confidence = 1.0f;
+            o.det.left.length = o.det.right.length = 30.f;
+            o.position = p;
+            o.distance = cv::norm(p);
+            obs.push_back(o);
+        }
+        trk.update({f, f * dt, obs});
+        ++f;
+        out.labels.push_back(trk.active() ? trk.label() : "");
+        out.matched.push_back(trk.matched_count);
+    }
+    return out;
+}
+
+std::vector<std::string> repeat(const std::string& s, int n) { return std::vector<std::string>(n, s); }
+std::vector<std::string> operator+(std::vector<std::string> a, const std::vector<std::string>& b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+
+void testLabelVote() {
+    autoaim::Config cfg = loadConfig();
+    cfg.tracker.label_vote = true;
+    const autoaim::CameraModel cam(cfg.camera);
+
+    // Every third frame misread inside an established track: the number stays, and the misread
+    // plate still updates the track (without the vote each of those frames is a dropout).
+    {
+        autoaim::RobotTracker trk(cfg.tracker, cam);
+        int f = 0;
+        runLabels(trk, repeat("4", 60), f);
+        std::vector<std::string> mixed;
+        for (int i = 0; i < 45; ++i) mixed.push_back(i % 3 == 2 ? "3" : "4");
+        const LabelRun r = runLabels(trk, mixed, f);
+        int wrong = 0, dropped = 0;
+        for (size_t i = 0; i < mixed.size(); ++i) {
+            wrong += r.labels[i] != "4";
+            dropped += r.matched[i] == 0;
+        }
+        std::cout << "  sporadic misreads: wrong label " << wrong << ", dropped frames " << dropped << "\n";
+        CHECK(wrong == 0);
+        CHECK(dropped == 0);
+
+        autoaim::Config off = cfg;
+        off.tracker.label_vote = false;
+        autoaim::RobotTracker trk_off(off.tracker, cam);
+        int g = 0;
+        runLabels(trk_off, repeat("4", 60), g);
+        const LabelRun r_off = runLabels(trk_off, mixed, g);
+        int dropped_off = 0;
+        for (int m : r_off.matched) dropped_off += m == 0;
+        CHECK(dropped_off == 15);
+    }
+
+    // Lost for 0.5 s, then re-acquired at the same spot through a run of misreads: the new
+    // track inherits the lost one's votes and keeps its number from the first frame.
+    for (const bool memory : {true, false}) {
+        autoaim::Config c = cfg;
+        if (!memory) c.tracker.label_memory_time = 0.0;
+        autoaim::RobotTracker trk(c.tracker, cam);
+        int f = 0;
+        runLabels(trk, repeat("4", 60), f);
+        const LabelRun gap = runLabels(trk, repeat("", 24), f);
+        CHECK(gap.labels.back().empty());  // the track was lost
+        const LabelRun r = runLabels(trk, repeat("2", 15), f);
+        int four = 0;
+        for (size_t i = 2; i < r.labels.size(); ++i) four += r.labels[i] == "4";
+        std::cout << "  re-acquired through 15 misreads (" << (memory ? "with" : "without")
+                  << " memory): frames labelled 4: " << four << " of 13\n";
+        CHECK(memory ? four == 13 : four == 0);
+    }
+
+    // Same, but a stray one-frame detection 0.8 m away starts (and loses) a track in the gap: it
+    // must not erase the memory of the target.
+    {
+        autoaim::RobotTracker trk(cfg.tracker, cam);
+        int f = 0;
+        runLabels(trk, repeat("4", 60), f);
+        runLabels(trk, repeat("", 22), f);
+        runLabels(trk, {""}, f, {cv::Vec3d(1.5, 0.8, 0.0)}, "2");
+        runLabels(trk, repeat("", 3), f);
+        const LabelRun r = runLabels(trk, repeat("2", 15), f);
+        int four = 0;
+        for (size_t i = 2; i < r.labels.size(); ++i) four += r.labels[i] == "4";
+        CHECK(four == 13);
+    }
+
+    // A fresh track started on a misread (nothing to inherit) is corrected after a few clean reads.
+    {
+        autoaim::RobotTracker trk(cfg.tracker, cam);
+        int f = 0;
+        const LabelRun r = runLabels(trk, repeat("3", 3) + repeat("4", 30), f);
+        int first_four = -1;
+        for (size_t i = 0; i < r.labels.size(); ++i)
+            if (r.labels[i] == "4" && first_four < 0) first_four = static_cast<int>(i);
+        CHECK(first_four >= 3 && first_four <= 6);
+        CHECK(r.labels.back() == "4");
+        for (size_t i = first_four; i < r.labels.size(); ++i) CHECK(r.labels[i] == "4");
+    }
+
+    // A same-colour robot reading another number 0.6 m away is a different robot: it neither
+    // updates the track nor votes.
+    {
+        autoaim::RobotTracker trk(cfg.tracker, cam);
+        int f = 0;
+        const LabelRun r = runLabels(trk, repeat("4", 90), f, {cv::Vec3d(1.5, 0.6, 0.0)});
+        CHECK(r.labels.back() == "4");
+        CHECK(r.matched.back() == 1);
+        CHECK(std::abs(trk.x()[autoaim::RobotTracker::YC]) < 0.35);  // centre stays behind the plate
+        CHECK(std::abs(trk.armorPosition(trk.x(), 0)[1]) < 0.02);
+    }
+
+    // A real change of number at the same spot (sure reads of another robot) is followed within
+    // the vote cap: the cap bounds how long an established number can resist.
+    {
+        autoaim::RobotTracker trk(cfg.tracker, cam);
+        int f = 0;
+        runLabels(trk, repeat("4", 200), f);
+        const double dt = 1.0 / 47.5;
+        int switched_at = -1;
+        for (int i = 0; i < 80 && switched_at < 0; ++i) {
+            autoaim::ArmorObservation o;
+            o.det.number = "3";
+            o.det.confidence = 1.0f;
+            o.det.left.length = o.det.right.length = 30.f;
+            o.position = cv::Vec3d(1.5, 0.0, 0.0);
+            o.distance = 1.5;
+            trk.update({f, f * dt, {o}});
+            ++f;
+            if (trk.label() == "3") switched_at = i;
+        }
+        std::cout << "  sure reads of another number: label follows after " << (switched_at + 1) * dt
+                  << " s\n";
+        CHECK(switched_at > 10 && (switched_at + 1) * dt < 1.0);
+    }
+}
+
+// Raw recording: what the recorder writes is what cv::VideoCapture reads back, frame for frame,
+// and the stamps file keeps the real capture times (a frame the camera lost leaves a gap).
+void testRecordingRoundTrip() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "autoaim_rec_test";
+    fs::remove_all(dir);
+    const std::string path = (dir / "rec_test.avi").string();
+    const double fps = 165.0;
+    std::vector<cv::Mat> sent;
+    std::vector<double> sent_stamps;
+    {
+        autoaim::AsyncRecorder rec;
+        CHECK(rec.start(path, cv::Size(320, 240), fps));
+        for (int i = 0; i < 60; ++i) {
+            if (i == 30) continue;  // the camera lost this one
+            cv::Mat f(240, 320, CV_8UC3);
+            for (int y = 0; y < f.rows; ++y)
+                for (int x = 0; x < f.cols; ++x)
+                    f.at<cv::Vec3b>(y, x) = cv::Vec3b(static_cast<uchar>((x + 4 * i) & 255),
+                                                      static_cast<uchar>((y * 2) & 255), static_cast<uchar>(8 * i));
+            cv::putText(f, std::to_string(i), {100, 140}, cv::FONT_HERSHEY_SIMPLEX, 2.0, {255, 255, 255}, 3);
+            const double stamp = 1234.5 + i / fps;
+            rec.push(f, stamp);
+            sent.push_back(f);
+            sent_stamps.push_back(stamp);
+        }
+        const autoaim::RecordingStats st = rec.stop();
+        CHECK(st.written == 59);
+        CHECK(st.dropped == 0);
+        CHECK(st.gaps == 1);
+        CHECK(std::abs(st.longest_gap_ms - 2000.0 / fps) < 0.01);
+    }
+    cv::VideoCapture cap(path);
+    CHECK(cap.isOpened());
+    CHECK(std::abs(cap.get(cv::CAP_PROP_FPS) - fps) < 0.01);
+    CHECK(static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT)) == 59);
+    cv::Mat f;
+    std::size_t n = 0;
+    double worst = 0.0;
+    while (cap.read(f) && n < sent.size()) {
+        CHECK(f.size() == sent[n].size() && f.type() == CV_8UC3);
+        cv::Mat diff;
+        cv::absdiff(f, sent[n], diff);
+        worst = std::max(worst, cv::mean(diff)[0] + cv::mean(diff)[1] + cv::mean(diff)[2]);
+        ++n;
+    }
+    std::cout << "  recorded 59 frames at 165 Hz: read back " << n << ", worst mean |diff| " << worst / 3.0
+              << " grey levels\n";
+    CHECK(n == 59);
+    CHECK(worst / 3.0 < 3.0);  // JPEG quality 90
+
+    const std::vector<double> stamps = autoaim::loadFrameStamps(autoaim::stampsPathFor(path));
+    CHECK(stamps.size() == 59);
+    bool same = stamps.size() == sent_stamps.size();
+    for (std::size_t i = 0; same && i < stamps.size(); ++i) same = std::abs(stamps[i] - sent_stamps[i]) < 1e-6;
+    CHECK(same);
+    CHECK(std::abs(autoaim::medianInterval(stamps) - 1.0 / fps) < 1e-6);
+
+    // A missing stamps file is "no stamps"; a broken one is an error, never a silent guess.
+    CHECK(autoaim::loadFrameStamps((dir / "absent.stamps.csv").string()).empty());
+    for (const char* bad : {"frame,stamp\n0,1.0\n1,1.0\n", "frame,stamp\n0,1.0\n2,1.1\n", "frame,stamp\n0,x\n"}) {
+        const fs::path bp = dir / "bad.stamps.csv";
+        std::ofstream(bp) << bad;
+        bool threw = false;
+        try {
+            autoaim::loadFrameStamps(bp.string());
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+    fs::remove_all(dir);
+}
+
+// A 165 Hz recording replayed as a 47.5 Hz camera: ~47.5 frames a second, every interval within
+// half a source frame of 1/47.5 s, and no burst of frames after a gap in the source.
+void testFrameRateEmulator() {
+    const double src = 1.0 / 165.0, period = 1.0 / 47.5;
+    autoaim::FrameRateEmulator emu(47.5, src);
+    std::vector<double> kept;
+    for (int i = 0; i < 660; ++i) {
+        if (i >= 300 && i < 320) continue;  // 0.12 s the camera lost
+        const double t = 10.0 + i * src;
+        if (emu.keep(t)) kept.push_back(t);
+    }
+    int bad = 0;
+    for (std::size_t i = 1; i < kept.size(); ++i) {
+        const double d = kept[i] - kept[i - 1];
+        const bool spans_gap = kept[i - 1] < 10.0 + 300 * src && kept[i] >= 10.0 + 320 * src;
+        if (!spans_gap && std::abs(d - period) > src + 1e-9) ++bad;
+        if (spans_gap && d < period - src) ++bad;
+    }
+    const double expected = (660 - 20) * src / period;
+    std::cout << "  165 Hz -> 47.5 Hz: kept " << kept.size() << " of 640 frames (expected ~" << expected
+              << "), intervals off the grid: " << bad << "\n";
+    CHECK(bad == 0);
+    CHECK(std::abs(static_cast<double>(kept.size()) - expected) <= 3.0);
+}
+
 // The digit search shrinks its crop with resizeAreaExact; it must write exactly what
 // cv::resize(INTER_AREA) writes, on noise and on a real frame, for the crop sizes it sees.
 void testAreaResizeMatchesOpenCV() {
@@ -494,6 +757,13 @@ void testConfigUnknownKeysAndValidation() {
     autoaim::Config bad;
     bad.detector.fallback_threads = -1;
     CHECK(!bad.validate().empty());
+    CHECK(autoaim::Config{}.validate().empty());
+    autoaim::Config bad_vote;
+    bad_vote.tracker.label_switch_margin = bad_vote.tracker.label_vote_cap;  // could never switch
+    CHECK(!bad_vote.validate().empty());
+    bad_vote = autoaim::Config{};
+    bad_vote.tracker.label_vote_gate = 2.0 * bad_vote.tracker.max_match_distance;
+    CHECK(!bad_vote.validate().empty());
 
     // runtime section: read, unknown-key free, validated
     {
@@ -639,6 +909,9 @@ int main() {
         {"tracker coasting stays bounded", testTrackerCoastingIsBounded},
         {"single-bar measurement keeps a flipping 1L fit still", testSingleBarMeasurementIsStable},
         {"reciprocating motion is predicted through reversals", testReciprocationPrediction},
+        {"tracker label vote (misreads, re-acquisition, other robots)", testLabelVote},
+        {"raw recording round trip (Motion-JPEG AVI + capture stamps)", testRecordingRoundTrip},
+        {"frame-rate emulation for replays", testFrameRateEmulator},
         {"config unknown keys / validation", testConfigUnknownKeysAndValidation},
         {"real-time helpers (affinity, SCHED_FIFO fallback)", testRealtimeHelpers},
         {"pose solver recovers yaw and roll", testPoseRecoversRoll},
