@@ -21,7 +21,7 @@ struct CameraConfig {
     double exposure_us = 2500.0;
     double gain_db = 14.0;
     std::string balance_white_auto = "Off";
-    double frame_rate = 47.5;
+    double frame_rate = 165.0;
     // End of exposure -> frame complete on the host (sensor readout + USB transfer), used to
     // place the exposure midpoint from the device timestamp. < 0: estimate from PayloadSize.
     double transfer_latency_us = -1.0;
@@ -119,7 +119,9 @@ struct TrackerConfig {
     double max_match_distance = 0.35;
     double max_match_yaw_diff = 1.2;
     int tracking_thres = 2;
-    double tracking_thres_time = 0.0;
+    // Seconds, not frames, so the confirmation and grace periods do not shrink at 165 Hz. These
+    // reproduce the frame counts above exactly at 47.5 Hz (42.1 ms; the 5th missed frame).
+    double tracking_thres_time = 0.042;
     double lost_time_thres = 0.4;
     // While no plate is matched, the centre velocity decays with this correlation time (s);
     // 0 = keep extrapolating at the last velocity until the track is dropped. 0.1 s is about the
@@ -138,8 +140,8 @@ struct TrackerConfig {
     // oscillator instead of a straight line.
     bool reciprocation_enable = true;
     double reciprocation_min_amp = 0.03;
-    int lost_grace_frames = 4;
-    double lost_grace_time = 0.0;
+    int lost_grace_frames = 4;  // used only when lost_grace_time is 0
+    double lost_grace_time = 0.095;
     double q_xyz = 0.25;
     double q_yaw = 3.0;
     double q_yaw_walk = 0.05;
@@ -164,6 +166,26 @@ struct TrackerConfig {
     double ca_model = 0.0;
     bool carry_velocity = true;
     bool tracking_geom_rescue = true;
+    // Number of the tracked robot by vote. A digit squashed by extreme pitch or yaw is misread
+    // ("4" as outpost / 2 / 3) on ~0.5 % of detections; without the vote such a frame is a
+    // dropout for the track, and a track started on a misread keeps the wrong number. With it:
+    //  - a plate of the same colour at the predicted position (within label_vote_gate metres and
+    //    a Mahalanobis distance^2 of 9) updates the track whatever number it read;
+    //  - every matched reading votes for its number with the frame period it covers, times the
+    //    classifier's log-odds (1 at confidence 0.999, 0 at 0.5), so votes are seconds of sure
+    //    reads and behave the same at any camera rate. Votes fade with a
+    //    half-life of label_vote_half_life s and stop growing at label_vote_cap s;
+    //  - the track takes another number only when that one leads by label_switch_margin s;
+    //  - a track that starts within label_memory_time s of the last one's last match, within
+    //    max_match_distance of where it was last seen, inherits the lost track's votes: the
+    //    detector loses a plate at the same steep angles that make it misread the digit, so a
+    //    re-acquisition at the same spot is the same robot and keeps its number.
+    bool label_vote = true;
+    double label_vote_gate = 0.18;
+    double label_vote_half_life = 2.0;
+    double label_vote_cap = 0.6;
+    double label_switch_margin = 0.04;
+    double label_memory_time = 1.0;
     double q_z_ratio = 0.85;
     double manoeuvre_damp_gain = 0.8;
     double manoeuvre_accel_deadzone = 1.5;

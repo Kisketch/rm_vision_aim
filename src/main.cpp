@@ -30,6 +30,7 @@
 #include "autoaim/mvs_camera.hpp"
 #include "autoaim/pipeline.hpp"
 #include "autoaim/pose.hpp"
+#include "autoaim/recording.hpp"
 #include "autoaim/tracker.hpp"
 
 namespace {
@@ -48,103 +49,6 @@ std::string timestampTag() {
     std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", &tm_now);
     return buf;
 }
-
-class AsyncVideoRecorder {
-public:
-    ~AsyncVideoRecorder() { stop(); }
-
-    bool start(const std::string& path, cv::Size size, double fps) {
-        stop();
-        if (size.width <= 0 || size.height <= 0) return false;
-        std::error_code ec;
-        const std::filesystem::path p(path);
-        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
-
-        const int fourccs[] = {cv::VideoWriter::fourcc('M', 'J', 'P', 'G'),
-                               cv::VideoWriter::fourcc('X', 'V', 'I', 'D'),
-                               cv::VideoWriter::fourcc('m', 'p', '4', 'v')};
-        const double use_fps = (fps > 1.0) ? fps : 47.5;
-        for (int fc : fourccs) {
-            if (writer_.open(path, fc, use_fps, size, true)) break;
-        }
-        if (!writer_.isOpened()) {
-            std::cerr << "[REC] Failed to open VideoWriter: " << path << "\n";
-            return false;
-        }
-        path_ = path;
-        written_ = 0;
-        dropped_ = 0;
-        stopping_ = false;
-        running_ = true;
-        worker_ = std::thread(&AsyncVideoRecorder::run, this);
-        std::cout << "[REC] Started -> " << path_ << " (" << size.width << "x" << size.height
-                  << " @ " << std::fixed << std::setprecision(2) << use_fps << " Hz)\n";
-        return true;
-    }
-
-    void push(const cv::Mat& raw_frame) {
-        if (!running_ || raw_frame.empty()) return;
-        cv::Mat copy = raw_frame.clone();
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            if (!running_ || stopping_) return;
-            if (queue_.size() >= 16) {
-                queue_.pop_front();
-                ++dropped_;
-            }
-            queue_.push_back(std::move(copy));
-        }
-        cv_.notify_one();
-    }
-
-    void stop() {
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            if (!running_) return;
-            stopping_ = true;
-        }
-        cv_.notify_all();
-        if (worker_.joinable()) worker_.join();
-        writer_.release();
-        running_ = false;
-        std::cout << "[REC] Saved " << path_ << " (" << written_.load() << " frames, dropped=" << dropped_.load()
-                  << ")\n";
-    }
-
-    bool active() const { return running_; }
-    std::size_t writtenFrames() const { return written_; }
-
-private:
-    void run() {
-        for (;;) {
-            cv::Mat item;
-            {
-                std::unique_lock<std::mutex> lk(mu_);
-                cv_.wait(lk, [&] { return stopping_ || !queue_.empty(); });
-                if (queue_.empty() && stopping_) break;
-                item = std::move(queue_.front());
-                queue_.pop_front();
-            }
-            if (!item.empty()) {
-                writer_.write(item);
-                ++written_;
-            }
-        }
-    }
-
-    cv::VideoWriter writer_;
-    std::string path_;
-    std::mutex mu_;
-    std::condition_variable cv_;
-    std::deque<cv::Mat> queue_;
-    std::thread worker_;
-    // running_/written_/dropped_ are read by the capture thread while the writer thread
-    // updates them; stopping_ is only touched under mu_.
-    std::atomic<bool> running_{false};
-    bool stopping_ = false;
-    std::atomic<std::size_t> written_{0};
-    std::atomic<std::size_t> dropped_{0};
-};
 
 struct PredRecord {
     double target_stamp;
@@ -834,6 +738,7 @@ int main(int argc, char** argv) {
     double predict_ms = 150.0;
     double display_scale = 0.75;
     int max_frames = 0;
+    double emulate_fps = 0.0;
     bool no_gui = false;
     bool benchmark = false;
     bool dashboard = false;
@@ -848,6 +753,7 @@ int main(int argc, char** argv) {
         else if (k == "--predict-ms" && i + 1 < argc) predict_ms = std::atof(argv[++i]);
         else if (k == "--display-scale" && i + 1 < argc) display_scale = std::atof(argv[++i]);
         else if (k == "--max-frames" && i + 1 < argc) max_frames = std::atoi(argv[++i]);
+        else if (k == "--emulate-fps" && i + 1 < argc) emulate_fps = std::atof(argv[++i]);
         else if (k == "--no-gui") no_gui = true;
         else if (k == "--benchmark") benchmark = true;
         else if (k == "--dashboard") dashboard = true;
@@ -855,7 +761,11 @@ int main(int argc, char** argv) {
             std::cout << "Usage: " << argv[0]
                       << " [--config <yaml>] [--image <path>] [--video <path>] [--record <path>]"
                          " [--dump <per-frame.csv>] [--predict-ms 150] [--display-scale 0.75] [--max-frames N] [--no-gui]"
-                         " [--dashboard] [--benchmark]\n";
+                         " [--dashboard] [--benchmark] [--emulate-fps HZ]\n"
+                         "  --record <path>     camera: raw Motion-JPEG AVI from the first frame, with <name>.stamps.csv\n"
+                         "                      (the v key starts/stops the same kind of recording under data/videos/)\n"
+                         "  --emulate-fps HZ    video: keep only the frames a HZ camera would have captured\n"
+                         "  A video's <name>.stamps.csv, when present, gives each frame's capture time.\n";
             return 0;
         } else {
             std::cerr << "Unknown or incomplete option: " << k << " (see --help)\n";
@@ -936,6 +846,39 @@ int main(int argc, char** argv) {
         double fps = cap.get(cv::CAP_PROP_FPS);
         if (fps <= 1.0) fps = cfg.camera.frame_rate;
         const double dt = 1.0 / fps;
+        // Capture stamps written next to the recording (frames the camera or the recorder lost
+        // leave real gaps); without them frame i is at i / fps.
+        std::vector<double> frame_stamps;
+        try {
+            frame_stamps = autoaim::loadFrameStamps(autoaim::stampsPathFor(video_path));
+        } catch (const std::exception& e) {
+            std::cerr << "[VIDEO] " << e.what() << "\n";
+            return 1;
+        }
+        const double stamp_dt = frame_stamps.size() >= 2 ? autoaim::medianInterval(frame_stamps) : dt;
+        if (!frame_stamps.empty()) {
+            std::cout << "[VIDEO] capture stamps from " << autoaim::stampsPathFor(video_path) << ": "
+                      << frame_stamps.size() << " frames, median interval " << 1e3 * stamp_dt << " ms ("
+                      << 1.0 / stamp_dt << " Hz)\n";
+        }
+        bool warned_stamps = false;
+        const auto stampOf = [&](int i) {
+            if (frame_stamps.empty()) return i * dt;
+            const int n = static_cast<int>(frame_stamps.size());
+            if (i < n) return frame_stamps[i] - frame_stamps[0];
+            if (!warned_stamps) {
+                std::cerr << "[VIDEO] more frames than stamps: frames from " << n << " on are spaced "
+                          << 1e3 * stamp_dt << " ms\n";
+                warned_stamps = true;
+            }
+            return frame_stamps[n - 1] - frame_stamps[0] + (i - n + 1) * stamp_dt;
+        };
+        std::unique_ptr<autoaim::FrameRateEmulator> emulator;
+        if (emulate_fps > 0.0) {
+            emulator = std::make_unique<autoaim::FrameRateEmulator>(emulate_fps, stamp_dt);
+            std::cout << "[VIDEO] emulating a " << emulate_fps << " Hz camera\n";
+        }
+        int src_idx = -1;
         bool use_roi = detector.config().roi_enable;
         bool show_mask = false;
         bool paused = false;
@@ -961,7 +904,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             dump << "frame,stamp,path,lights,pairs,armors,mode,number,conf,x,y,z,dist,yaw,roll,reproj,state,"
-                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z,ekf_x,ekf_y,ekf_z,ekf_yaw,nis\n";
+                    "det_ms,pnp_ms,ekf_ms,algo_ms,cls,pred_x,pred_y,pred_z,ekf_x,ekf_y,ekf_z,ekf_yaw,nis,track_label\n";
         }
         std::vector<double> algo_hist;
         std::vector<int> cls_hist;
@@ -971,7 +914,9 @@ int main(int argc, char** argv) {
         }
         while (cap.read(frame)) {
             if (frame.empty()) break;
-            const double stamp = total * dt;
+            ++src_idx;
+            const double stamp = stampOf(src_idx);
+            if (emulator && !emulator->keep(stamp)) continue;
             autoaim::DetectorDebug dbg;
             dbg.want_mask = show_mask;
             autoaim::FrameObservations obs;
@@ -1002,7 +947,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (dump.is_open()) {
-                dump << total << ',' << std::setprecision(9) << stamp << ',' << (dbg.used_roi ? "ROI" : "FULL") << ',' << dbg.lights.size()
+                dump << src_idx << ',' << std::setprecision(9) << stamp << ',' << (dbg.used_roi ? "ROI" : "FULL") << ',' << dbg.lights.size()
                      << ',' << dbg.pairs_before_classify << ',' << obs.armors.size() << ',';
                 if (!obs.armors.empty()) {
                     const auto& a = obs.armors[0];
@@ -1036,10 +981,13 @@ int main(int argc, char** argv) {
                 // empty when nothing was matched: its mean should be ~4 if the noise model is right.
                 dump << ',';
                 if (tracker.matched_count > 0) dump << std::setprecision(4) << tracker.last_nis;
+                // The number the track is following (what target selection would use).
+                dump << ',';
+                if (tracker.active()) dump << tracker.label();
                 dump << '\n';
             }
             if (no_gui || (total % 25 == 0) || !obs.armors.empty()) {
-                std::cout << "[V" << total << "] lights=" << dbg.lights.size()
+                std::cout << "[V" << src_idx << "] lights=" << dbg.lights.size()
                           << " pairs=" << dbg.pairs_before_classify
                           << " armors=" << obs.armors.size()
                           << " state=" << autoaim::toString(tracker.state()) << std::fixed
@@ -1232,7 +1180,13 @@ int main(int argc, char** argv) {
     int count = 0;
     auto t_last = Clock::now();
     PredErrorStats err_stats;
-    AsyncVideoRecorder recorder;
+    autoaim::AsyncRecorder recorder;
+    // At 165 Hz drawing and showing every frame would hold the loop below the camera rate (the
+    // camera then drops frames): the window refreshes at most every kDisplayPeriod, while every
+    // frame is still processed and recorded.
+    constexpr double kDisplayPeriod = 1.0 / 30.0;
+    double last_display = -1.0;
+    double last_print = -1.0;
 
     for (;;) {
         if (!cam.grab(frame, stamp)) {
@@ -1247,7 +1201,7 @@ int main(int argc, char** argv) {
         if (!record_path.empty() && count == 0 && !recorder.active()) {
             recorder.start(record_path, frame.size(), cam.actualFps());
         }
-        if (recorder.active()) recorder.push(frame);
+        if (recorder.active()) recorder.push(frame, stamp);
 
         autoaim::DetectorDebug dbg;
         dbg.want_mask = show_mask;
@@ -1278,7 +1232,9 @@ int main(int argc, char** argv) {
             fps_ema = (fps_ema <= 0.0) ? (1.0 / dt) : (0.9 * fps_ema + 0.1 / dt);
         }
 
-        if (no_gui || (count % 20 == 0) || !obs.armors.empty()) {
+        // With the window open, at most 20 lines a second (a terminal can block the loop at 165 Hz).
+        if (no_gui || now_s - last_print >= 0.05) {
+            last_print = now_s;
             std::cout << "[F" << count << "] " << frame.cols << "x" << frame.rows
                       << " lights=" << dbg.lights.size() << " armors=" << obs.armors.size()
                       << " state=" << autoaim::toString(tracker.state()) << std::fixed
@@ -1300,7 +1256,8 @@ int main(int argc, char** argv) {
             std::cout << "\n";
         }
 
-        if (!no_gui) {
+        if (!no_gui && now_s - last_display >= kDisplayPeriod) {
+            last_display = now_s;
             frame.copyTo(vis);
             DiagHud hud;
             hud.fps = fps_ema;

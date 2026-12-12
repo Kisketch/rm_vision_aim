@@ -81,9 +81,16 @@ function(autoaim_executable name)
     endif()
 endfunction()
 
+# Raw camera recording (Motion-JPEG AVI + capture stamps) and frame-rate emulation for replays.
+# Kept out of autoaim_core so plate_headless does not load the image codecs.
+add_library(autoaim_recording STATIC src/recording.cpp)
+target_include_directories(autoaim_recording PUBLIC include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(autoaim_recording PUBLIC opencv_core opencv_imgcodecs Threads::Threads)
+target_compile_options(autoaim_recording PRIVATE ${AUTOAIM_WARNINGS} ${AUTOAIM_OPT})
+
 add_executable(plate_test src/main.cpp src/dashboard.cpp)
 autoaim_executable(plate_test)
-target_link_libraries(plate_test PRIVATE opencv_imgcodecs opencv_videoio opencv_highgui)
+target_link_libraries(plate_test PRIVATE autoaim_recording opencv_imgcodecs opencv_videoio opencv_highgui)
 
 add_executable(plate_headless src/headless_main.cpp)
 autoaim_executable(plate_headless)
@@ -104,7 +111,7 @@ if (AUTOAIM_BUILD_TESTS)
     enable_testing()
     add_executable(autoaim_tests tests/autoaim_tests.cpp)
     autoaim_executable(autoaim_tests)
-    target_link_libraries(autoaim_tests PRIVATE opencv_imgcodecs)
+    target_link_libraries(autoaim_tests PRIVATE autoaim_recording opencv_imgcodecs opencv_videoio)
 
     add_test(NAME unit COMMAND autoaim_tests)
     # Device-clock -> steady_clock mapping used by the camera stamps (simulated camera, no SDK).

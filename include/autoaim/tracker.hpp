@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "autoaim/config.hpp"
 #include "autoaim/pose.hpp"
@@ -32,6 +33,8 @@ public:
         x_ = Vec::all(0);
         tracking_frames_ = 0;
         reversals_ = {};
+        votes_.clear();
+        lost_votes_.clear();
     }
 
     TrackState state() const { return state_; }
@@ -72,6 +75,18 @@ private:
     cv::Matx<double, 4, 4> measurementNoise(const ArmorObservation& obs) const;
     void clampState();
     void recordReversals(double stamp);
+    void voteLabels(const std::vector<const ArmorDetection*>& matched, double stamp, double frame_dt);
+    void fadeVotes(double stamp);
+    void addVote(const ArmorDetection& det, double seconds);
+    void electLabel();
+
+    // One candidate number of the tracked robot (deviceId: colour, number, plate size).
+    struct LabelVote {
+        std::string id;
+        std::string number;
+        ArmorType type = ArmorType::SMALL;
+        double weight = 0.0;
+    };
     bool oscillation(int axis, double t, double& centre, double& omega) const;
 
     // Velocity sign changes of one centre axis: (time, position) of the last few reversals, used
@@ -109,6 +124,16 @@ private:
     cv::Vec3d prev_v_{0.0, 0.0, 0.0};
     double prev_v_stamp_ = -1.0;
     std::array<Reversals, 3> reversals_{};
+    Color color_ = Color::BLUE;
+    std::vector<LabelVote> votes_;
+    double vote_stamp_ = 0.0;
+    cv::Vec3d last_obs_pos_{0.0, 0.0, 0.0};
+    // Votes of the last track that was lost, with when and where it was last matched.
+    std::vector<LabelVote> lost_votes_;
+    double lost_vote_stamp_ = 0.0;
+    double lost_stamp_ = 0.0;
+    cv::Vec3d lost_pos_{0.0, 0.0, 0.0};
+    Color lost_color_ = Color::BLUE;
 };
 
 }  // namespace autoaim

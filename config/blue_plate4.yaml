@@ -11,7 +11,7 @@ camera:
    exposure_us: 2500.
    gain_db: 14.0
    balance_white_auto: "Off"
-   frame_rate: 47.5
+   frame_rate: 165.          # Hz. 165 vs 47.5 on the same motion: aim error -10% (docs/IMPROVEMENT_LOG.md, stage 7)
    transfer_latency_us: -1   # exposure end -> frame on host; -1 = estimate from payload (~5.4 ms full frame)
 
 detector:
@@ -90,14 +90,22 @@ tracker:
    max_match_distance: 0.35
    max_match_yaw_diff: 1.2
    tracking_thres: 2
+   tracking_thres_time: 0.042  # s, and at least this long since the first detection (= 2 frames at 47.5 Hz)
    lost_time_thres: 0.4
    coast_tau: 0.1           # unmatched frames: centre velocity decays with this time constant (s), 0 = off
    single_bar_measurement: 1  # 1L: measure the bar that was seen, not the centre inferred from a width guess
    yaw_rate_tau: 0.5         # single-plate mode: the plate's rate of turn decays (s); ignored for armors_num 4
    reciprocation_enable: 1   # lead prediction: harmonic extrapolation of steady back-and-forth motion
    reciprocation_min_amp: 0.03
-   lost_grace_frames: 4
+   lost_grace_frames: 4         # used only when lost_grace_time is 0
+   lost_grace_time: 0.095       # s without a match before TRACKING -> TEMP_LOST (= the 5th missed frame at 47.5 Hz)
    tracking_geom_rescue: 1
+   label_vote: 1             # number of the tracked robot by vote (see TrackerConfig::label_vote)
+   label_vote_gate: 0.18     # m, a same-colour plate that read another number must be this close to the prediction
+   label_vote_half_life: 2.0 # s
+   label_vote_cap: 0.6       # s of reads
+   label_switch_margin: 0.04 # s of reads (~2 frames at 47.5 fps)
+   label_memory_time: 1.0    # s, a track restarted where the last one was lost inherits its votes
    q_xyz: 0.25
    q_yaw: 3.
    q_yaw_walk: 0.05

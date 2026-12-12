@@ -42,11 +42,11 @@ MATCH_TOL_S = 0.015
 NEGATIVE = "042352"
 
 
-def run_one(bin_path, config, video, out_dir):
+def run_one(bin_path, config, video, out_dir, extra=()):
     name = os.path.splitext(os.path.basename(video))[0]
     csv_path = os.path.join(out_dir, name + ".csv")
     with open(os.path.join(out_dir, name + ".log"), "w") as log:
-        r = subprocess.run([bin_path, "--config", config, "--video", video, "--no-gui", "--dump", csv_path],
+        r = subprocess.run([bin_path, "--config", config, "--video", video, "--no-gui", "--dump", csv_path, *extra],
                            stdout=log, stderr=subprocess.STDOUT)
     if r.returncode != 0:
         raise RuntimeError(f"{name}: plate_test exited with {r.returncode}")
@@ -268,6 +268,8 @@ def main():
     ap.add_argument("--baseline", help="JSON written by an earlier --json run")
     ap.add_argument("--json", help="write the full result here")
     ap.add_argument("--reuse", action="store_true", help="analyse the CSVs already in --out, do not run")
+    ap.add_argument("--emulate-fps", type=float, default=0.0,
+                    help="replay every video as if a camera at this rate had captured it (plate_test --emulate-fps)")
     args = ap.parse_args()
 
     if args.repeat < 1:
@@ -290,7 +292,8 @@ def main():
         with ThreadPoolExecutor(max_workers=jobs) as ex:
             for round_dir in round_dirs:
                 os.makedirs(round_dir, exist_ok=True)
-                list(ex.map(lambda v: run_one(args.bin, args.config, v, round_dir), order))
+                extra = ("--emulate-fps", str(args.emulate_fps)) if args.emulate_fps > 0 else ()
+                list(ex.map(lambda v: run_one(args.bin, args.config, v, round_dir, extra), order))
 
     per, analyses, neg = {}, [], None
     for video in videos:
